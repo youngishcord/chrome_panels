@@ -1,0 +1,202 @@
+/**
+ * Диалоги поверх нативного <dialog>.
+ *
+ * Один «активный» диалог: новый shell() вычищает все висящие элементы из хоста
+ * и не полагается на асинхронное событие 'close' — оно приходит слишком поздно,
+ * и при последовательном открытии (панель -> сайт) диалоги копились в DOM.
+ */
+
+import { el, normalizeUrl, isValidUrl, titleFromUrl } from './util.js';
+import { listWidgets } from './widgets.js';
+
+const host = () => document.getElementById('dialog-host');
+
+let active = null; // { dlg, resolve }
+
+function openShell({ title, bodyNode, buttons }) {
+  if (active) {
+    active.dlg.close();
+    active = null;
+  }
+  host().textContent = ''; // страховка: никаких осевших диалогов
+  const form = el('form', { class: 'modal-form', method: 'dialog' });
+  form.append(el('h2', { class: 'modal-title' }, title), bodyNode,
+    el('div', { class: 'modal-actions' }, ...buttons));
+  const dlg = el('dialog', { class: 'modal', 'aria-label': title });
+  dlg.append(form);
+  host().append(dlg);
+  dlg.showModal();
+  const focusTarget = dlg.querySelector('input:not([type=color]), button.primary');
+  if (focusTarget) setTimeout(() => focusTarget.focus(), 30);
+  return dlg;
+}
+
+/** Завершить активный диалог со значением (null = отмена). */
+function settle(value) {
+  const a = active;
+  active = null;
+  if (a) {
+    a.dlg.close();
+    a.dlg.remove();
+    host().textContent = '';
+  }
+  a?.resolve?.(value);
+}
+
+function promiseShell({ title, bodyNode, cancelLabel = 'Отмена' }) {
+  return new Promise((resolve) => {
+    const dlg = openShell({ title, bodyNode, buttons: [] });
+    active = { dlg, resolve };
+    // Esc / клик по backdrop-«Отмена» обрабатываются кнопками ниже
+    dlg.addEventListener('cancel', () => settle(null));
+  });
+}
+
+/** Универсальный диалог форм: fields = [{name,label,type,value,placeholder,required,validate,options}] */
+export function formDialog({ title, fields, okLabel = 'Сохранить', danger = false, cancelLabel = 'Отмена' }) {
+  const wrap = el('div', { class: 'fields' });
+  const inputs = new Map();
+
+  for (const f of fields) {
+    const input = f.type === 'select'
+      ? el('select', { name: f.name },
+        ...f.options.map((o) => el('option', {
+          value: o.value, selected: String(o.value) === String(f.value) ? 'selected' : null,
+        }, o.label)))
+      : el(f.type === 'textarea' ? 'textarea' : 'input', {
+          name: f.name,
+          type: f.type || 'text',
+          value: f.value ?? '',
+          placeholder: f.placeholder ?? '',
+          rows: f.type === 'textarea' ? 3 : null,
+          spellcheck: 'false',
+          autocomplete: 'off',
+        });
+    inputs.set(f.name, input);
+    wrap.append(
+      el('label', { class: 'field' },
+        el('span', { class: 'field-label' }, f.label),
+        input,
+        f.hint ? el('small', { class: 'field-hint' }, f.hint) : null,
+      )
+    );
+  }
+
+  const promise = promiseShell({ title, bodyNode: wrap, cancelLabel });
+  const dlg = active.dlg;
+
+  // кнопки вешаем ПОСЛЕ создания промиса — замыкание на settle/active
+  const actions = dlg.querySelector('.modal-actions');
+  const submit = el('button', { class: danger ? 'primary danger' : 'primary', type: 'button' }, okLabel);
+  submit.addEventListener('click', () => {
+    const values = {};
+    for (const [name, input] of inputs) values[name] = input.value.trim?.() ?? input.value;
+    for (const f of fields) {
+      const node = inputs.get(f.name);
+      if (f.required && !values[f.name]) {
+        node.focus();
+        node.classList.add('invalid');
+        setTimeout(() => node.classList.remove('invalid'), 1200);
+        return;
+      }
+      if (f.validate && !f.validate(values[f.name])) {
+        node.focus();
+        node.classList.add('invalid');
+        setTimeout(() => node.classList.remove('invalid'), 1500);
+        return;
+      }
+    }
+    settle(values);
+  });
+  const cancel = el('button', { class: 'ghost', type: 'button' }, cancelLabel);
+  cancel.addEventListener('click', () => settle(null));
+  actions.append(cancel, submit);
+
+  // Enter в полях = ок
+  dlg.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); submit.click(); }
+  });
+
+  return promise;
+}
+
+export async function siteDialog(site = {}) {
+  const values = await formDialog({
+    title: site.id ? 'Правка плитки' : 'Новый сайт',
+    okLabel: site.id ? 'Сохранить' : 'Добавить',
+    fields: [
+      {
+        name: 'url', label: 'Ссылка', value: site.url || '', placeholder: 'example.com',
+        required: true, validate: (v) => isValidUrl(v),
+      },
+      {
+        name: 'title', label: 'Название', value: site.title || '',
+        placeholder: 'Оставьте пустым — подставим из домена',
+      },
+    ],
+  });
+  if (!values) return null;
+  return { url: normalizeUrl(values.url), title: values.title || titleFromUrl(values.url) };
+}
+
+export function confirmDialog(title, message, { danger = false, okLabel = 'Удалить', cancelLabel = 'Отмена' } = {}) {
+  const body = el('p', { class: 'modal-text' }, message);
+  const promise = promiseShell({ title, bodyNode: body, cancelLabel });
+  const actions = active.dlg.querySelector('.modal-actions');
+  const ok = el('button', { class: danger ? 'primary danger' : 'primary', type: 'button' }, okLabel);
+  ok.addEventListener('click', () => settle(true));
+  const cancel = el('button', { class: 'ghost', type: 'button' }, cancelLabel);
+  cancel.addEventListener('click', () => settle(false));
+  actions.append(cancel, ok);
+  setTimeout(() => ok.focus(), 30);
+  return promise;
+}
+
+/**
+ * Меню «что добавить в панель»: обычная плитка или один из зарегистрированных
+ * виджетов. resolve → {type:'site'} | {type:'widget', kind} | null.
+ */
+/** Полный список элементов группы (для больших групп — по клику на «+N»). */
+export function groupListDialog(group) {
+  const list = el('div', { class: 'grouplist' });
+  for (const item of group.items) {
+    const label = item.type === 'widget' ? `🧩 ${item.kind}` : (item.title || item.url);
+    const row = item.type === 'site'
+      ? el('a', { class: 'grouplist-row', href: item.url, title: item.url }, el('span', {}, label))
+      : el('div', { class: 'grouplist-row' }, el('span', {}, label));
+    list.append(row);
+  }
+  const promise = promiseShell({ title: group.name, bodyNode: list });
+  const actions = active.dlg.querySelector('.modal-actions');
+  const closeBtn = el('button', { class: 'ghost', type: 'button' }, 'Закрыть');
+  closeBtn.addEventListener('click', () => settle(null));
+  actions.append(closeBtn);
+  return promise;
+}
+
+export function insertChooser(group) {
+  const used = new Set(group.items.filter((i) => i.type === 'widget').map((i) => i.kind));
+  const list = el('div', { class: 'chooser' });
+
+  const add = (value, icon, label) => {
+    const btn = el('button', { class: 'chooser-item', type: 'button' },
+      el('span', { class: 'chooser-icon' }, icon),
+      el('span', {}, label),
+    );
+    btn.addEventListener('click', () => settle(value));
+    list.append(btn);
+  };
+
+  add({ type: 'site' }, '🔗', 'Сайт');
+  for (const k of listWidgets()) {
+    if (used.has(k.kind)) continue;
+    add({ type: 'widget', kind: k.kind }, k.icon || '🧩', k.name);
+  }
+
+  const promise = promiseShell({ title: 'Добавить в «' + group.name + '»', bodyNode: list });
+  const actions = active.dlg.querySelector('.modal-actions');
+  const closeBtn = el('button', { class: 'ghost', type: 'button' }, 'Закрыть');
+  closeBtn.addEventListener('click', () => settle(null));
+  actions.append(closeBtn);
+  return promise;
+}

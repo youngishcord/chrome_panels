@@ -1,0 +1,76 @@
+<!doctype html>
+<!--
+  Тестовый харнес: подставляет заглушки chrome.*, загружает разметку
+  настоящего newtab.html и запускает js/app.js — так можно отладить страницу
+  в обычном браузере без установки расширения.
+  Запуск из корпа проекта: python tools/noserve.py 8124
+  Открыть: http://127.0.0.1:8124/test/harness.html
+-->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>harness</title>
+</head>
+<body>
+<script type="module">
+  // ---- заглушки chrome.* ------------------------------------------------
+  const memSync = {};
+  const memLocal = { 'sm:device-id': 'test-device' };
+  const memLocalListeners = [];
+  window.chrome = {
+    storage: {
+      sync: {
+        get: async (keys) => {
+          if (keys === null) return { ...memSync };
+          if (typeof keys === 'string') return { [keys]: memSync[keys] };
+          if (Array.isArray(keys)) return Object.fromEntries(keys.map((k) => [k, memSync[k]]));
+          return { ...memSync };
+        },
+        set: async (obj) => { Object.assign(memSync, JSON.parse(JSON.stringify(obj))); },
+        remove: async (arr) => { for (const k of [].concat(arr)) delete memSync[k]; },
+        onChanged: { addListener: () => {} },
+        getBytesInUse: async () => Object.values(memSync).join('').length,
+      },
+      local: {
+        get: async (k) => (k === 'sm:device-id' ? { 'sm:device-id': 'test-device' } : { ...memLocal }),
+        set: async (obj) => Object.assign(memLocal, obj),
+        remove: async (keys) => { for (const k of [].concat(keys)) delete memLocal[k]; },
+        onChanged: { addListener: (cb) => { memLocalListeners.push(cb); } },
+      },
+    },
+    identity: { getProfileUserAccount: async () => ({ accountEmail: 'me@gmail.com' }) },
+    permissions: { request: async () => false },
+    runtime: { getURL: (p) => p },
+    tabs: undefined, // дедупликация вкладок в харнес-заглушке выключена
+  };
+
+  // эмуляция записи из «service worker» для теста контекстного добавления
+  window.__emitPendingAdd = async (url, title) => {
+    await window.chrome.storage.local.set({ 'sm:pending-add': { url, title, ts: Date.now() } });
+    console.log('[harness] pending written, listeners =', memLocalListeners.length);
+    for (const cb of memLocalListeners) cb({ 'sm:pending-add': { newValue: { url, title, ts: Date.now() } } }, 'local');
+  };
+
+  // мост для тестов из изолированного мира evaluate(): DOM-события общие
+  document.addEventListener('sm-test-pending', (e) => {
+    console.log('[harness] bridge got', JSON.stringify(e.detail));
+    window.__emitPendingAdd(e.detail.url, e.detail.title);
+  });
+
+  window.addEventListener('unhandledrejection', (e) => {
+    console.error('[harness] unhandled rejection:', e.reason?.stack || String(e.reason));
+  });
+
+  // ---- подтягиваем реальный DOM стартовой страницы ----------------------
+  const html = await (await fetch('../newtab.html')).text();
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  document.body.innerHTML = doc.body.innerHTML;
+  document.head.append(Object.assign(document.createElement('link'), {
+    rel: 'stylesheet', href: '../css/app.css',
+  }));
+  document.querySelectorAll('script').forEach((s) => s.remove());
+
+  await import('../js/app.js'); // сам вызывает boot()
+</script>
+</body>
+</html>

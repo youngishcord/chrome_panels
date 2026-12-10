@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Start Menu — панели сайтов",
+  "short_name": "Start Menu",
+  "version": "1.1.1",
+  "description": "Кастомная стартовая страница: панели с сайтами в виде плиток с превью, группы, фон, одна или много вкладок, добавление текущей страницы через правый клик. Синхронизация конфига через аккаунт Google без своего сервера.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
+  "background": {
+    "service_worker": "js/sw.js"
+  },
+  "permissions": ["storage", "identity", "tabs", "contextMenus"],
+  "optional_permissions": ["history"]
+}
