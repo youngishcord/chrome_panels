@@ -154,6 +154,27 @@ body[data-bg='preset'][data-bg-skip-vignette='1'] #bg-layer::after { display: no
 }
 .tile:hover { transform: translateY(-3px); box-shadow: var(--shadow-dial-hover); }
 .tile.dragging { opacity: 0.35; }
+/* плитка на плитку — подсказка «объединим в панель» */
+.tile.drop-stack {
+  outline: 3px solid rgba(255, 255, 255, 0.95);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 8px rgba(124, 92, 255, 0.45), var(--shadow-dial-hover);
+  z-index: 5;
+}
+.tile.drop-stack::after {
+  content: '↳ объединить в панель';
+  position: absolute;
+  left: 50%;
+  bottom: -25px;
+  transform: translateX(-50%);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+}
 body[data-edit='on'] .tile { cursor: grab; }
 
 .logo-wrap {

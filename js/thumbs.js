@@ -31,10 +31,6 @@ const FALLBACK_MS = 1500; // сколько ждём текущий источн
 const resolved = new Map(); // host -> уже проверенный рабочий URL иконки
 const imgCache = new Map(); // item.id -> { img, provider } — переиспользуемые <img> между рендерами
 
-export function faviconUrl(url) {
-  return S2(url);
-}
-
 /** Стабильный «фирменный» оттенок домена для подложки плитки. */
 export function domainHue(url) {
   const host = safeHost(url);

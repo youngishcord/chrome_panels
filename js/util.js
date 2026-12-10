@@ -1,5 +1,10 @@
 /** Мелкие помощники, без зависимостей. */
 
+/** Лог отладки; включается флагом window.__SM_DEBUG на странице newtab.html. */
+export const dbg = (...args) => {
+  if (globalThis.__SM_DEBUG) console.log('[start-menu]', ...args);
+};
+
 export function normalizeUrl(raw) {
   const value = String(raw || '').trim();
   if (!value) return '';
@@ -10,12 +15,6 @@ export function normalizeUrl(raw) {
 
 export function isValidUrl(raw) {
   try { new URL(normalizeUrl(raw)); return true; } catch { return false; }
-}
-
-export function esc(str) {
-  return String(str ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[c]));
 }
 
 export function el(tag, attrs = {}, ...children) {
@@ -33,9 +32,7 @@ export function el(tag, attrs = {}, ...children) {
   return node;
 }
 
-export const byId = (id) => document.getElementById(id);
-
-export function uid() { return crypto.randomUUID(); }
+export const uid = () => crypto.randomUUID();
 
 export function titleFromUrl(url) {
   try {
@@ -48,10 +45,6 @@ export function titleFromUrl(url) {
   } catch {
     return url;
   }
-}
-
-export function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
 }
 
 export async function download(filename, text, type = 'application/json') {

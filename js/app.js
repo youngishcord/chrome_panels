@@ -4,6 +4,14 @@
  * Единая плоская сетка ячеек: белые плитки сайтов + полупрозрачные
  * glass-карточки групп с мини-чипами. Модель данных: state.sites (плитки
  * вне групп) и state.groups (панели). Всё в chrome.storage.sync — без сервера.
+ *
+ * Код разнесён по зонам ответственности, чтобы правки одной не задевали другие:
+ *   grid.js      — геометрия матрицы и расстановка ячеек
+ *   tiles.js     — сборка DOM плиток сайта
+ *   merge.js     — слияние и разделение панелей (операции над состоянием)
+ *   drawer.js    — ящик настроек
+ *   quickadd.js  — добавление из контекстного меню (sw.js -> storage.local)
+ *   singletab.js — режим «одна вкладка» (помещенный рядом со sw.js контроль)
  */
 
 import * as store from './store.js';
@@ -11,12 +19,17 @@ import {
   bindPanels, COLS, ROWS, GAP, CELL_H, pitchX, cellFromPoint,
   firstFreePos, occupantAt, dropOnGrid,
 } from './grid.js';
-import { applyBackground, PRESETS, saveLocalImage } from './background.js';
-import { getThumb, domainHue, safeHost } from './thumbs.js';
+import { applyBackground } from './background.js';
+import { siteTile, logoNode, urlFromTransfer, createSiteFromUrl } from './tiles.js';
+import { stackGroups, splitMerged, groupTilesById } from './merge.js';
+import { applyTheme, wireDrawer, refreshControls, buildPresetGrid, setLocalBackground } from './drawer.js';
+import { publishFlags, enforceSingleTab } from './singletab.js';
+import { processPendingAdd, PENDING_KEY } from './quickadd.js';
 import { siteDialog, formDialog, confirmDialog, insertChooser } from './dialog.js';
+import { safeHost } from './thumbs.js';
 import { toast } from './toast.js';
 import { createWidgetItem, renderInto, widgetOptions } from './widgets.js';
-import { el, normalizeUrl, isValidUrl, titleFromUrl, uid, download } from './util.js';
+import { el, isValidUrl, uid, dbg } from './util.js';
 
 const DND_TYPE = 'application/x-startmenu';
 
@@ -32,36 +45,40 @@ const ui = {
 };
 
 let editMode = false;
-const liveCleanups = new Map();
-let overlayGroupId = null;       // id открытой панели-подменю (или null)
-let lastBgSignature = null;
-let lastDeleted = null;
+const liveCleanups = new Map(); // stop()-функции живых виджетов
+let overlayGroupId = null;      // id открытой панели-подменю (или null)
+let lastBgSignature = null;     // не перенаваживать фон без изменения настроек
 let dragging = null; // { kind: 'item' | 'group', ... } — кто сейчас тащится (.getData в dragover недоступен)
 
 // Долгое наведение панели на другую панель — автослияние через STACK_HOLD_MS
 const STACK_HOLD_MS = 800;
 let hoverStack = null; // { timer, sourceId, targetId }
+let hoverTiles = null; // { timer, sourceId, targetId } — плитка на плитку
 function clearHoverStack() {
   if (hoverStack) { clearTimeout(hoverStack.timer); hoverStack = null; }
+}
+function clearHoverTiles() {
+  if (hoverTiles) { clearTimeout(hoverTiles.timer); hoverTiles = null; }
 }
 
 /* --------------------------------------------------------- отладка */
 
-const dbg = (...args) => { if (window.__SM_DEBUG) console.log('[start-menu]', ...args); };
-
 // Ручные тест-хуки для DevTools (на странице newtab.html):
 //   __SM_DEBUG = true              — включить логи drag/merge
 //   __sm.stackGroups(idA, idB)     — проверить слияние панелей напрямую
+//   __sm.groupTiles(idA, idB)      — проверить слияние плиток в панель
 //   __sm.splitMerged(groupObj)     — проверить разделение
 //   __sm.dragging / __sm.hoverStack / __sm.state()
 window.__sm = {
   store,
   stackGroups,
   splitMerged,
+  groupTiles: groupTilesById,
   openGroupOverlay,
   closeGroupOverlay,
   get dragging() { return dragging; },
   get hoverStack() { return hoverStack; },
+  get hoverTiles() { return hoverTiles; },
   get overlayGroupId() { return overlayGroupId; },
   state: () => store.getState(),
 };
@@ -97,35 +114,24 @@ function collectionOf(target) {
   return target === 'pool' ? store.getState().sites : target.items;
 }
 
+/** В режиме правки клик по плитке не открывает сайт, а выделяет/перетаскивает. */
+function blockClickInEditMode(tile) {
+  tile.addEventListener('click', (e) => { if (editMode) e.preventDefault(); });
+  return tile;
+}
+
 /* --------------------------------------------------------- ячейка сайта */
 
 function siteCell(item) {
-  const cell = el('a', {
-    class: 'tile',
-    href: item.url,
-    title: `${item.title || ''} — ${item.url}`,
+  const cell = siteTile(item, [
+    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item); } }, '✎'),
+    el('button', { class: 'tool danger', title: 'Удалить', onClick: (e) => { e.preventDefault(); removeItem(null, item); } }, '✕'),
+  ], {
     dataset: { itemId: item.id, groupId: '' },
-    draggable: 'true',
     style: item.pos ? `grid-column:${item.pos.x + 1}; grid-row:${item.pos.y + 1};` : '',
   });
-
-  const logo = el('span', { class: 'logo-wrap' });
-  // <img> переиспользуется между рендерами — иконки не моргают при перетаскивании
-  const img = getThumb(item.id, item.url, S().thumbs);
-  const fallback = el('span', { class: 'logo-fallback', style: `--hue:${domainHue(item.url)}` },
-    safeHost(item.url).slice(0, 1).toUpperCase());
-  logo.append(img, fallback);
-
-  cell.append(
-    logo,
-    el('span', { class: 'label' },
-      el('span', { class: 'label-title' }, item.title || safeHost(item.url)),
-    ),
-    el('span', { class: 'tile-tools' },
-      el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item); } }, '✎'),
-      el('button', { class: 'tool danger', title: 'Удалить', onClick: (e) => { e.preventDefault(); removeItem(null, item); } }, '✕'),
-    ),
-  );
+  cell.draggable = true;
+  blockClickInEditMode(cell);
 
   cell.addEventListener('dragstart', (e) => {
     e.stopPropagation();
@@ -134,22 +140,50 @@ function siteCell(item) {
     e.dataTransfer.effectAllowed = 'move';
     cell.classList.add('dragging');
   });
-  cell.addEventListener('dragend', () => { dragging = null; cell.classList.remove('dragging'); });
-  cell.addEventListener('click', (e) => { if (editMode) e.preventDefault(); });
+  cell.addEventListener('dragend', () => {
+    dragging = null;
+    clearHoverTiles();
+    cell.classList.remove('dragging');
+  });
+
+  // плитка на плитку — долгое наведение объединяет их в новую панель
+  cell.addEventListener('dragover', (e) => {
+    if (dragging?.kind !== 'item' || dragging.itemId === item.id) return;
+    if (![...e.dataTransfer.types].includes(DND_TYPE)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    cell.classList.add('drop-stack');
+    armTileStack(dragging.itemId, item.id);
+  });
+  cell.addEventListener('dragleave', (e) => {
+    cell.classList.remove('drop-stack');
+    if (!cell.contains(e.relatedTarget)) clearHoverTiles();
+  });
   return cell;
 }
 
-/* ------------------------------------------------------- ячейка группы */
-
-// Мини-логотип для превью на карточке панели (переиспользуется из кэша — не моргает)
-function miniLogo(item) {
-  const wrap = el('span', { class: 'logo-wrap mini' });
-  const img = getThumb(item.id, item.url, S().thumbs);
-  const fallback = el('span', { class: 'logo-fallback', style: `--hue:${domainHue(item.url)}` },
-    safeHost(item.url).slice(0, 1).toUpperCase());
-  wrap.append(img, fallback);
-  return wrap;
+/** Завести/обновить таймер автослияния плиток (не перезапускать при мелком дрейфе курсора). */
+function armTileStack(sourceId, targetId) {
+  if (hoverTiles && hoverTiles.sourceId === sourceId && hoverTiles.targetId === targetId) return;
+  clearHoverTiles();
+  dbg('tile-stack: таймер заведён', STACK_HOLD_MS, 'мс', sourceId, '->', targetId);
+  hoverTiles = {
+    sourceId,
+    targetId,
+    timer: setTimeout(() => {
+      hoverTiles = null;
+      dbg('tile-stack: таймер сработал');
+      if (dragging?.kind === 'item') {
+        const { itemId } = dragging;
+        dragging = null;
+        groupTilesById(itemId, targetId);
+      }
+    }, STACK_HOLD_MS),
+  };
 }
+
+/* ------------------------------------------------------- ячейка группы */
 
 /**
  * Панель-группа на главной матрице — компактная карточка (одна ячейка).
@@ -174,7 +208,7 @@ function groupCell(group) {
     preview.append(el('span', { class: 'g-preview-empty' }, 'пусто'));
   }
   for (const it of group.items.slice(0, 4)) {
-    if (it.type === 'site') preview.append(miniLogo(it));
+    if (it.type === 'site') preview.append(logoNode(it, true));
     else preview.append(el('span', { class: 'g-preview-widget' }, '🧩'));
   }
   card.append(preview);
@@ -240,6 +274,7 @@ function groupCell(group) {
     card.classList.remove('drop-before', 'drop-stack');
     dragging = null;
     clearHoverStack();
+    clearHoverTiles();
     const internal = e.dataTransfer.getData(DND_TYPE);
     if (internal) {
       const payload = JSON.parse(internal);
@@ -247,9 +282,9 @@ function groupCell(group) {
       else if (payload.kind === 'group') stackGroups(payload.groupId, group.id);
       return;
     }
-    const url = e.dataTransfer.getData('text/uri-list')?.split('\n')[0] || e.dataTransfer.getData('text/plain');
+    const url = urlFromTransfer(e);
     if (url && isValidUrl(url)) {
-      const site = { type: 'site', id: uid(), url: normalizeUrl(url), title: titleFromUrl(url) };
+      const site = createSiteFromUrl(url);
       store.mutate(() => group.items.push(site));
       toast(`Добавлено в «${group.name}»`);
     }
@@ -273,27 +308,10 @@ function closeGroupOverlay() {
 /** Плитка сайта внутри подменю панели. */
 function overlayTile(item, group) {
   if (item.type === 'widget') return overlayWidgetTile(item, group);
-  const tile = el('a', {
-    class: 'tile go-tile',
-    href: item.url,
-    title: `${item.title || ''} — ${item.url}`,
-    dataset: { itemId: item.id },
-  });
-  const logo = el('span', { class: 'logo-wrap' });
-  const img = getThumb(item.id, item.url, S().thumbs);
-  const fallback = el('span', { class: 'logo-fallback', style: `--hue:${domainHue(item.url)}` },
-    safeHost(item.url).slice(0, 1).toUpperCase());
-  logo.append(img, fallback);
-  tile.append(
-    logo,
-    el('span', { class: 'label' }, el('span', { class: 'label-title' }, item.title || safeHost(item.url))),
-    el('span', { class: 'tile-tools' },
-      el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item); } }, '✎'),
-      el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } }, '⤴'),
-    ),
-  );
-  tile.addEventListener('click', (e) => { if (editMode) e.preventDefault(); });
-  return tile;
+  return blockClickInEditMode(siteTile(item, [
+    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item); } }, '✎'),
+    el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } }, '⤴'),
+  ], { className: 'tile go-tile' }));
 }
 
 /** Виджет внутри подменю панели. */
@@ -392,9 +410,9 @@ function renderOverlay() {
   panel.addEventListener('dragleave', () => panel.classList.remove('go-drop'));
   panel.addEventListener('drop', (e) => {
     panel.classList.remove('go-drop');
-    const url = e.dataTransfer.getData('text/uri-list')?.split('\n')[0] || e.dataTransfer.getData('text/plain');
+    const url = urlFromTransfer(e);
     if (url && isValidUrl(url)) {
-      const site = { type: 'site', id: uid(), url: normalizeUrl(url), title: titleFromUrl(url) };
+      const site = createSiteFromUrl(url);
       store.mutate(() => group.items.push(site));
       toast(`Добавлено в «${group.name}»`);
     }
@@ -402,68 +420,6 @@ function renderOverlay() {
 
   overlay.append(backdrop, panel);
   host.append(overlay);
-}
-
-/* ------------------------------------ свободная сетка: координаты ячеек */
-
-// Геометрия сетки и расстановка ячеек вынесены в js/grid.js (импортировано выше),
-// чтобы правки drag & drop не задевали рендер и состояние.
-
-function wireGrid() {
-  let hint = null;
-  const showHint = (cell) => {
-    if (!hint) hint = el('div', { class: 'cell-hint', 'aria-hidden': 'true' });
-    // Абсолютное позиционирование: подсветка не добавляет ряд в сетку, иначе
-    // центрированная матрица «прыгает» вверх при перетаскивании в нижние ряды.
-    const px = pitchX();
-    hint.style.left = `${cell.x * px}px`;
-    hint.style.top = `${cell.y * (CELL_H + GAP)}px`;
-    hint.style.width = `${Math.max(0, px - GAP)}px`;
-    hint.style.height = `${CELL_H}px`;
-    ui.panels.append(hint);
-  };
-  const hideHint = () => hint?.remove();
-
-  ui.panels.addEventListener('dragover', (e) => {
-    const types = [...e.dataTransfer.types];
-    if (!types.includes(DND_TYPE) && !types.includes('text/uri-list') && !types.includes('Files')) return;
-    if (e.target.closest('.group-cell')) return; // группа обрабатывает свои дропы
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    showHint(cellFromPoint(e));
-  });
-
-  ui.panels.addEventListener('dragleave', (e) => {
-    if (!ui.panels.contains(e.relatedTarget)) hideHint();
-  });
-
-  ui.panels.addEventListener('drop', async (e) => {
-    hideHint();
-    if (e.target.closest('.group-cell')) return;
-    const internal = e.dataTransfer.getData(DND_TYPE);
-
-    if (internal) {
-      e.preventDefault();
-      dragging = null;
-      dropOnGrid(JSON.parse(internal), cellFromPoint(e));
-      return;
-    }
-
-    const file = [...(e.dataTransfer.files || [])].find((f) => f.type.startsWith('image/'));
-    if (file) { e.preventDefault(); await setLocalBackground(file); return; }
-
-    const url = e.dataTransfer.getData('text/uri-list')?.split('\n')[0] || e.dataTransfer.getData('text/plain');
-    if (url && isValidUrl(url)) {
-      e.preventDefault();
-      const cell = cellFromPoint(e);
-      const site = { type: 'site', id: uid(), url: normalizeUrl(url), title: titleFromUrl(url) };
-      store.mutate((s) => {
-        site.pos = occupantAt(cell, site) ? firstFreePos() : cell;
-        s.sites.push(site);
-      });
-      toast('Добавлено в сетку');
-    }
-  });
 }
 
 /* ------------------------------------------------------------- действия */
@@ -505,82 +461,6 @@ function moveItem(payload, target, index) {
     if (found.collection === dest && found.index < index) to -= 1;
     if (to < 0 || to > dest.length) to = dest.length;
     dest.splice(to, 0, found.item);
-  });
-}
-
-/** Две панели наложены друг на друга — сливаем их в одну (с отменой). */
-function stackGroups(sourceId, targetId) {
-  if (!sourceId || !targetId || sourceId === targetId) { dbg('stackGroups: пропуск (нет id или равны)', sourceId, targetId); return; }
-  const state = store.getState();
-  const target = state.groups.find((g) => g.id === targetId);
-  const source = state.groups.find((g) => g.id === sourceId);
-  if (!target || !source) { dbg('stackGroups: группа не найдена', { sourceId, targetId, foundSource: !!source, foundTarget: !!target }); return; }
-  dbg('stackGroups: склейка', source.name, '->', target.name, `(чипов: ${source.items.length})`);
-
-  const sourceIndex = state.groups.indexOf(source);
-  const sourcePos = source.pos ? { ...source.pos } : null;
-  const items = [...source.items];
-  const oldAccent = target.accent;
-
-  const record = {
-    id: source.id,
-    name: source.name,
-    accent: source.accent ?? null,
-    pos: sourcePos,
-    itemIds: items.map((it) => it.id),
-  };
-
-  store.mutate(() => {
-    target.items.push(...items);
-    if (!target.accent && source.accent) target.accent = source.accent;
-    state.groups.splice(sourceIndex, 1);
-    target.merged = [...(target.merged || []), record];
-  });
-
-  toast(`«${source.name}» + «${target.name}» — одна панель`, {
-    action: {
-      label: 'Разъединить',
-      onClick: () => store.mutate((s) => {
-        const ids = new Set(items.map((it) => it.id));
-        target.items = target.items.filter((it) => !ids.has(it.id));
-        target.accent = oldAccent;
-        target.merged = (target.merged || []).filter((m) => m !== record);
-        source.pos = sourcePos;
-        s.groups.splice(Math.min(sourceIndex, s.groups.length), 0, source);
-      }),
-    },
-  });
-}
-
-/** Вытащить последнюю слитую панель обратно из группы (обратная операция склейки). */
-function splitMerged(group) {
-  const merged = group.merged;
-  if (!merged?.length) return;
-  const rec = merged[merged.length - 1];
-  const ids = new Set(rec.itemIds);
-  const items = group.items.filter((it) => ids.has(it.id));
-  if (!items.length) {
-    // панель уже разобрана — просто убираем запись слияния
-    store.mutate(() => { group.merged = merged.slice(0, -1); });
-    return;
-  }
-  const pos = rec.pos && !occupantAt(rec.pos) ? rec.pos : firstFreePos();
-  const restored = { id: rec.id, name: rec.name, accent: rec.accent, pos, items };
-  store.mutate((s) => {
-    group.items = group.items.filter((it) => !ids.has(it.id));
-    group.merged = merged.slice(0, -1);
-    s.groups.push(restored);
-  });
-  toast(`Панель «${rec.name}» вытащена из «${group.name}»`, {
-    action: {
-      label: 'Вернуть обратно',
-      onClick: () => store.mutate((s) => {
-        const i = s.groups.indexOf(restored);
-        if (i >= 0) s.groups.splice(i, 1);
-        group.items.push(...items);
-        group.merged = [...(group.merged || []), rec];
-      }),
-    },
   });
 }
 
@@ -629,7 +509,6 @@ async function deleteGroup(group) {
   const index = state.groups.indexOf(group);
   const spilled = group.items.filter((it) => it.type === 'site');
   const widgets = group.items.filter((it) => it.type === 'widget');
-  lastDeleted = { group, index, spilled };
   store.mutate((s) => {
     s.groups.splice(index, 1);
     s.sites.push(...spilled);
@@ -644,99 +523,6 @@ async function deleteGroup(group) {
       }),
     },
   });
-}
-
-async function setLocalBackground(file) {
-  const id = await saveLocalImage(file);
-  store.mutate((s) => {
-    s.settings.background.kind = 'local';
-    s.settings.background.localId = id;
-  });
-  toast('Фон обновлён (только на этом устройстве — картинки не синхронизируются)');
-}
-
-/* ------------------------------------------- одна вкладка (дедупликация) */
-
-const FLAGS_KEY = 'sm:flags';
-
-function publishFlags() {
-  try {
-    chrome.storage.sync.set({
-      [FLAGS_KEY]: { singleTab: Boolean(store.getState().settings.singleTab) },
-    });
-  } catch { /* не критично */ }
-}
-
-async function enforceSingleTab() {
-  try {
-    if (!store.getState().settings.singleTab) return;
-    if (!chrome.tabs?.getCurrent || !chrome.runtime?.getURL) return;
-    const mine = await chrome.tabs.getCurrent();
-    if (!mine) return;
-    const older = (await chrome.tabs.query({ url: chrome.runtime.getURL('newtab.html') }))
-      .filter((t) => t.id !== mine.id && t.id < mine.id);
-    if (!older.length) return;
-    const sameWindow = older.filter((t) => t.windowId === mine.windowId);
-    const target = (sameWindow.length ? sameWindow : older).sort((a, b) => a.id - b.id)[0];
-    await chrome.tabs.update(target.id, { active: true });
-    await chrome.tabs.remove(mine.id);
-  } catch (err) {
-    console.warn('[start-menu] дедупликация вкладок не удалась', err);
-  }
-}
-
-/* ------------------------- добавление текущей страницы из контекстного меню */
-
-const PENDING_KEY = ['sm:pending', 'add'].join('-');
-
-async function processPendingAdd() {
-  if (!chrome.storage?.local?.get) return;
-  const stored = await chrome.storage.local.get(PENDING_KEY);
-  const pending = stored[PENDING_KEY];
-  if (!pending?.url) return;
-  if (Date.now() - (pending.ts || 0) > 5 * 60_000) {
-    chrome.storage.local.remove(PENDING_KEY);
-    return;
-  }
-  await chrome.storage.local.remove(PENDING_KEY);
-  await addSiteToChosenPanel(pending);
-}
-
-async function addSiteToChosenPanel({ url, title }) {
-  const groups = store.getState().groups;
-  const options = groups.map((g) => ({ value: g.id, label: g.name }));
-  options.push({ value: 'pool', label: 'Сетка (без группы)' });
-  options.push({ value: '__new__', label: '＋ Новая панель…' });
-  const values = await formDialog({
-    title: 'Добавить сайт',
-    okLabel: 'Добавить',
-    fields: [
-      { name: 'groupId', label: 'Куда', type: 'select', value: options[0].value, options },
-      { name: 'title', label: 'Название плитки', value: title || titleFromUrl(url) },
-    ],
-  });
-  if (!values) return;
-
-  let group = store.getState().groups.find((g) => g.id === values.groupId);
-  if (values.groupId === '__new__') {
-    const created = await formDialog({
-      title: 'Новая панель',
-      okLabel: 'Создать',
-      fields: [{ name: 'name', label: 'Название группы', required: true, value: 'Новая панель' }],
-    });
-    if (!created) return;
-    group = { id: uid(), name: created.name.trim() || 'Без названия', accent: null, items: [], pos: firstFreePos() };
-    store.mutate((s) => s.groups.push(group));
-  }
-
-  const name = values.title || titleFromUrl(url);
-  const site = { type: 'site', id: uid(), url, title: name };
-  const where = group ? `«${group.name}»` : 'сетку';
-  store.mutate((s) => {
-    if (group) group.items.push(site);
-    else { site.pos = firstFreePos(); s.sites.push(site); }
-  });
-  toast(`«${name}» добавлен в ${where}`);
 }
 
 /* --------------------------------------------------------- режим правки */
@@ -820,147 +606,72 @@ async function renderStatus() {
   } catch { /* не критично */ }
 }
 
-/* --------------------------------------------------------- настройки */
+/* --------------------------------------------------------- сетка: drop */
 
-function buildPresetGrid() {
-  const grid = document.getElementById('preset-row');
-  grid.textContent = '';
-  for (const [key, preset] of Object.entries(PRESETS)) {
-    const btn = el('button', {
-      class: 'preset', style: `background:${preset.css}`, title: preset.name, 'data-preset': key,
-    });
-    btn.addEventListener('click', () => {
-      store.mutate((s) => { s.settings.background.preset = key; s.settings.background.kind = 'preset'; });
-      markDrawerControls();
-      render();
-    });
-    grid.append(btn);
-  }
-}
+function wireGrid() {
+  let hint = null;
+  const showHint = (cell) => {
+    if (!hint) hint = el('div', { class: 'cell-hint', 'aria-hidden': 'true' });
+    // Абсолютное позиционирование: подсветка не добавляет ряд в сетку, иначе
+    // центрированная матрица «прыгает» вверх при перетаскивании в нижние ряды.
+    const px = pitchX();
+    hint.style.left = `${cell.x * px}px`;
+    hint.style.top = `${cell.y * (CELL_H + GAP)}px`;
+    hint.style.width = `${Math.max(0, px - GAP)}px`;
+    hint.style.height = `${CELL_H}px`;
+    ui.panels.append(hint);
+  };
+  const hideHint = () => hint?.remove();
 
-function wireDrawer() {
-  document.getElementById('set-theme').addEventListener('change', (e) => {
-    store.mutate((s) => { s.settings.theme = e.target.value; });
-    applyTheme();
-  });
-  document.getElementById('set-titles').addEventListener('change', (e) => {
-    store.mutate((s) => { s.settings.showTitles = e.target.checked; });
-    applyTheme();
-  });
-  document.getElementById('set-single-tab').addEventListener('change', (e) => {
-    store.mutate((s) => { s.settings.singleTab = e.target.checked; });
-    publishFlags();
-    if (e.target.checked) enforceSingleTab();
-  });
-  document.getElementById('set-thumbs').addEventListener('change', (e) => {
-    store.mutate((s) => { s.settings.thumbs = e.target.value; });
-    render();
+  ui.panels.addEventListener('dragover', (e) => {
+    const types = [...e.dataTransfer.types];
+    if (!types.includes(DND_TYPE) && !types.includes('text/uri-list') && !types.includes('Files')) return;
+    if (e.target.closest('.group-cell')) return; // группа обрабатывает свои дропы
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    showHint(cellFromPoint(e));
   });
 
-  document.getElementById('bg-kind').addEventListener('change', (e) => {
-    store.mutate((s) => { s.settings.background.kind = e.target.value; });
-    markDrawerControls();
-    render();
-  });
-  document.getElementById('bg-color').addEventListener('input', (e) => {
-    store.mutate((s) => { s.settings.background.color = e.target.value; s.settings.background.kind = 'color'; });
-  });
-  document.getElementById('bg-url').addEventListener('change', (e) => {
-    const url = normalizeUrl(e.target.value);
-    store.mutate((s) => {
-      s.settings.background.url = url;
-      if (url) s.settings.background.kind = 'url';
-    });
-    markDrawerControls();
-    render();
-  });
-  document.getElementById('bg-file').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (file) await setLocalBackground(file);
-    e.target.value = '';
-  });
-  document.getElementById('bg-dim').addEventListener('input', (e) => {
-    store.mutate((s) => { s.settings.background.dim = Number(e.target.value) / 100; });
-    document.getElementById('bg-dim-value').textContent = e.target.value + '%';
+  ui.panels.addEventListener('dragleave', (e) => {
+    if (!ui.panels.contains(e.relatedTarget)) hideHint();
   });
 
-  document.getElementById('btn-export').addEventListener('click', () => {
-    download('start-menu-config.json', JSON.stringify(store.getState(), null, 2));
-    toast('Конфиг выгружен в файл');
-  });
+  ui.panels.addEventListener('drop', async (e) => {
+    hideHint();
+    clearHoverTiles(); // быстрый дроп без удержания — отменяем автослияние плиток
+    if (e.target.closest('.group-cell')) return;
+    const internal = e.dataTransfer.getData(DND_TYPE);
 
-  const importInput = document.getElementById('btn-import');
-  importInput.addEventListener('change', async () => {
-    const file = importInput.files?.[0];
-    if (!file) return;
-    try {
-      const json = JSON.parse(await file.text());
-      if (!json.groups) throw new Error('в файле нет панелей');
-      const ok = await confirmDialog('Импортировать конфиг?', 'Текущие панели и сетка будут заменены содержимым файла.', { okLabel: 'Заменить' });
-      if (ok) { await store.replaceAll(json); publishFlags(); }
-    } catch (err) {
-      toast('Не удалось прочитать файл: ' + err.message, { type: 'error', timeout: 8000 });
+    if (internal) {
+      e.preventDefault();
+      dragging = null;
+      dropOnGrid(JSON.parse(internal), cellFromPoint(e));
+      return;
     }
-    importInput.value = '';
-  });
 
-  document.getElementById('btn-reset').addEventListener('click', async () => {
-    const ok = await confirmDialog('Удалить всё?', 'Все сайты и панели на всех устройствах станут пустыми.', { danger: true, okLabel: 'Удалить' });
-    if (ok) store.mutate((s) => { s.groups = []; s.sites = []; });
-  });
+    const file = [...(e.dataTransfer.files || [])].find((f) => f.type.startsWith('image/'));
+    if (file) { e.preventDefault(); await setLocalBackground(file); return; }
 
-  document.getElementById('btn-seed')?.addEventListener('click', async () => {
-    const granted = await chrome.permissions.request({ permissions: ['history'] });
-    if (!granted) { toast('Нужно разрешение на историю, чтобы подставить частые сайты'); return; }
-    const items = await chrome.history.search({ text: '', maxResults: 200, startTime: 0 });
-    const ranked = items.filter((i) => i.url.startsWith('http') && i.title)
-      .sort((a, b) => (b.visitCount || 0) - (a.visitCount || 0))
-      .slice(0, 12);
-    if (!ranked.length) { toast('История пуста'); return; }
-    store.mutate((s) => {
-      for (const i of ranked) {
-        if (!s.sites.some((x) => x.url === i.url)) {
-          s.sites.push({ type: 'site', id: uid(), url: i.url, title: i.title.slice(0, 30), pos: firstFreePos() });
-        }
-      }
-    });
-    toast(`Добавлено ${ranked.length} сайтов в сетку`);
+    const url = urlFromTransfer(e);
+    if (url && isValidUrl(url)) {
+      e.preventDefault();
+      const cell = cellFromPoint(e);
+      const site = createSiteFromUrl(url);
+      store.mutate((s) => {
+        site.pos = occupantAt(cell, site) ? firstFreePos() : cell;
+        s.sites.push(site);
+      });
+      toast('Добавлено в сетку');
+    }
   });
 }
 
-function markDrawerControls() {
-  const st = store.getState().settings;
-  document.getElementById('set-theme').value = st.theme;
-  document.getElementById('set-titles').checked = st.showTitles;
-  document.getElementById('set-single-tab').checked = Boolean(st.singleTab);
-  document.getElementById('set-thumbs').value = st.thumbs;
-  document.getElementById('bg-kind').value = st.background.kind;
-  document.getElementById('bg-color').value = st.background.color;
-  document.getElementById('bg-url').value = st.background.url;
-  document.getElementById('bg-dim').value = Math.round((st.background.dim ?? 0.45) * 100);
-  document.getElementById('bg-dim-value').textContent = Math.round((st.background.dim ?? 0.45) * 100) + '%';
-  document.getElementById('url-row').hidden = st.background.kind !== 'url';
-  document.getElementById('color-row').hidden = st.background.kind !== 'color';
-  document.getElementById('preset-row').hidden = st.background.kind !== 'preset';
-  document.getElementById('local-row').hidden = st.background.kind !== 'local';
-  document.querySelectorAll('#preset-row .preset').forEach((b) => {
-    b.classList.toggle('active', b.dataset.preset === st.background.preset && st.background.kind === 'preset');
-  });
-}
-
-function applyTheme() {
-  const theme = store.getState().settings.theme;
-  const dark = theme === 'dark' || (theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  document.body.dataset.titles = store.getState().settings.showTitles ? 'on' : 'off';
-}
-
-/* --------------------------------------------------------------- boot */
+/* --------------------------------------------------------- глобальный UI */
 
 function wireGlobal() {
   ui.editBtn.addEventListener('click', () => setEditMode(!editMode));
   ui.settingsBtn.addEventListener('click', () => {
-    markDrawerControls();
+    refreshControls();
     ui.drawer.classList.add('open');
   });
   ui.drawerClose.addEventListener('click', () => ui.drawer.classList.remove('open'));
@@ -988,12 +699,14 @@ function wireGlobal() {
   wireGrid();
 }
 
+/* --------------------------------------------------------------- boot */
+
 export async function boot() {
   await store.init();
   bindPanels(() => ui.panels);
   applyTheme();
-  buildPresetGrid();
-  wireDrawer();
+  buildPresetGrid(render);
+  wireDrawer(render);
   wireGlobal();
   render();
 
