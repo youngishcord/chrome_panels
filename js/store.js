@@ -317,12 +317,26 @@ export async function usage() {
   return { inUse, quota: 102400 };
 }
 
-/** Статус синхронизации: аккаунт, под которым выполнен вход в Chrome. */
+/**
+ * Статус синхронизации: { email, available }.
+ * email может быть пустым — Chrome не отдаёт адрес без OAuth2 client ID
+ * расширения; тогда доступность синхронизации определяется по рабочему
+ * chrome.storage.sync (без входа в аккаунт запрос к sync падает с ошибкой).
+ */
 export async function syncAccount() {
+  let email = '';
   try {
-    const info = await chrome.identity.getProfileUserAccount({ interactive: false });
-    return info ? info.accountEmail || info.fullName : null;
-  } catch {
-    return null;
+    const info = await new Promise((resolve) => {
+      try { chrome.identity.getProfileUserInfo({}, resolve); } catch { resolve(null); }
+    });
+    email = info?.email || '';
+  } catch { /* identity недоступен */ }
+  let available = Boolean(email);
+  if (!available) {
+    try {
+      await chrome.storage.sync.get(null);
+      available = true;
+    } catch { available = false; }
   }
+  return { email, available };
 }

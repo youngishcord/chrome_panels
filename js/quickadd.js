@@ -8,7 +8,7 @@
 import * as store from './store.js';
 import { formDialog } from './dialog.js';
 import { toast } from './toast.js';
-import { uid, titleFromUrl } from './util.js';
+import { uid, titleFromUrl, dbg } from './util.js';
 import { firstFreePos } from './grid.js';
 
 export const PENDING_KEY = ['sm:pending', 'add'].join('-');
@@ -26,7 +26,13 @@ export async function processPendingAdd() {
     return;
   }
   await chrome.storage.local.remove(PENDING_KEY);
-  await addSiteToChosenPanel(pending);
+  try {
+    await addSiteToChosenPanel(pending);
+  } catch (err) {
+    // не молчим: иначе диалог «пропадает» без следа
+    dbg('pending-add failed', err);
+    toast('Не удалось открыть окно добавления: ' + (err?.message || err), { type: 'error', timeout: 9000 });
+  }
 }
 
 async function addSiteToChosenPanel({ url, title }) {

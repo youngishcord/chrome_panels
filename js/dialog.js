@@ -52,8 +52,9 @@ function promiseShell({ title, bodyNode, cancelLabel = 'Отмена' }) {
   });
 }
 
-/** Универсальный диалог форм: fields = [{name,label,type,value,placeholder,required,validate,options}] */
-export function formDialog({ title, fields, okLabel = 'Сохранить', danger = false, cancelLabel = 'Отмена' }) {
+/** Универсальный диалог форм: fields = [{name,label,type,value,placeholder,required,validate,options}];
+ *  extra — необязательная дополнительная кнопка {label, className, onClick} слева от «Отмены». */
+export function formDialog({ title, fields, okLabel = 'Сохранить', danger = false, cancelLabel = 'Отмена', extra = null }) {
   const wrap = el('div', { class: 'fields' });
   const inputs = new Map();
 
@@ -118,6 +119,13 @@ export function formDialog({ title, fields, okLabel = 'Сохранить', dang
   cancel.addEventListener('click', () => settle(null));
   actions.append(cancel, submit);
 
+  // редкое действие (например, удаление) — слева, подальше от «Сохранить»
+  if (extra) {
+    const btn = el('button', { class: extra.className || 'ghost danger-text', type: 'button' }, extra.label);
+    btn.addEventListener('click', () => { settle(null); extra.onClick?.(); });
+    actions.prepend(btn);
+  }
+
   // Enter в полях = ок (пробел в чекбокс не трогаем)
   dlg.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') {
@@ -129,7 +137,8 @@ export function formDialog({ title, fields, okLabel = 'Сохранить', dang
   return promise;
 }
 
-export async function siteDialog(site = {}) {
+/** onDelete — необязательный колбэк удаления существующей сущности (кнопка «🗑 Удалить» слева). */
+export async function siteDialog(site = {}, { onDelete = null } = {}) {
   const values = await formDialog({
     title: site.id ? 'Правка плитки' : 'Новый сайт',
     okLabel: site.id ? 'Сохранить' : 'Добавить',
@@ -151,6 +160,8 @@ export async function siteDialog(site = {}) {
         hint: 'Действует, когда авто-цвет выключен',
       },
     ],
+    // удаление спрятано здесь: подальше от «Добавить/Сохранить», чем была кнопка ✕ на плитке
+    extra: site.id && onDelete ? { label: '🗑 Удалить', onClick: onDelete } : null,
   });
   if (!values) return null;
   const base = { url: normalizeUrl(values.url), title: values.title || titleFromUrl(values.url) };

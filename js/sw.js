@@ -48,10 +48,29 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       chrome.windows.update(target.windowId, { focused: true }).catch(() => {});
     }
     await chrome.tabs.update(target.id, { active: true });
+    await notifyTab(target.id);
   } else {
-    await chrome.tabs.create({ url: newtabUrl() });
+    const created = await chrome.tabs.create({ url: newtabUrl() });
+    // страница прочитает заявку при загрузке сама; сообщение — страховка
+    await notifyTab(created.id);
   }
 });
+
+/**
+ * Явное уведомление вкладки «есть заявка на добавление» — сверх storage-события,
+ * которое иногда не доходит. Повторяем: страница могла ещё не подписаться
+ * (свежая загрузка) — «Receiving end does not exist» не фатально.
+ */
+async function notifyTab(tabId) {
+  for (let i = 0; i < 6; i++) {
+    try {
+      await chrome.tabs.sendMessage(tabId, { type: 'sm-pending-add' });
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+}
 
 /* ------------------------------------------- режим «одна вкладка» */
 

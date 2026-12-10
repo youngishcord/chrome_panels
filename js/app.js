@@ -124,8 +124,8 @@ function blockClickInEditMode(tile) {
 
 function siteCell(item) {
   const cell = siteTile(item, [
-    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item); } }, '✎'),
-    el('button', { class: 'tool danger', title: 'Удалить', onClick: (e) => { e.preventDefault(); removeItem(null, item); } }, '✕'),
+    // удаления на сетке нет (мисклик по ✕) — кнопка «🗑 Удалить» живёт в диалоге «✎ Править»
+    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item, () => removeItem(null, item)); } }, '✎'),
   ], {
     dataset: { itemId: item.id, groupId: '' },
     style: item.pos ? `grid-column:${item.pos.x + 1}; grid-row:${item.pos.y + 1};` : '',
@@ -309,26 +309,31 @@ function closeGroupOverlay() {
 function overlayTile(item, group) {
   if (item.type === 'widget') return overlayWidgetTile(item, group);
   return blockClickInEditMode(siteTile(item, [
-    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item); } }, '✎'),
+    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item, () => removeItem(group, item)); } }, '✎'),
     el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } }, '⤴'),
   ], { className: 'tile go-tile' }));
 }
 
 /** Виджет внутри подменю панели. */
+/** Шестерёнка настроек: острый SVG вместо текстовой «⚙» (эмодзи-рендеринг её «рвёт» на 11px). */
+function gearButton(onClick) {
+  const btn = el('button', { class: 'tool', title: 'Настройки виджета', onClick });
+  btn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" fill-rule="evenodd" aria-hidden="true">' +
+    '<path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>';
+  return btn;
+}
+
 function overlayWidgetTile(item, group) {
   const tile = el('div', { class: 'tile go-tile go-tile-widget', dataset: { itemId: item.id } });
   const body = el('div', { class: 'widget-body' });
   tile.append(
     body,
     el('span', { class: 'tile-tools' },
-      el('button', {
-        class: 'tool', title: 'Настройки виджета',
-        onClick: async (e) => {
-          e.preventDefault();
-          const next = await widgetOptions(item.kind, item.options);
-          if (next !== item.options) store.mutate(() => { item.options = next; });
-        },
-      }, '⚙'),
+      gearButton(async (e) => {
+        e.preventDefault();
+        const next = await widgetOptions(item.kind, item.options);
+        if (next !== item.options) store.mutate(() => { item.options = next; });
+      }),
       el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } }, '⤴'),
     ),
   );
@@ -436,8 +441,8 @@ async function addToGroup(group, preset) {
   store.mutate(() => group.items.push({ type: 'site', id: uid(), ...result }));
 }
 
-async function editSite(item) {
-  const result = await siteDialog(item);
+async function editSite(item, onDelete) {
+  const result = await siteDialog(item, { onDelete });
   if (result) store.mutate(() => Object.assign(item, result));
 }
 
@@ -493,6 +498,8 @@ async function editGroup(group) {
       { name: 'name', label: 'Название', value: group.name, required: true },
       { name: 'accent', label: 'Цвет-метка', type: 'color', value: group.accent || '#7c5cff' },
     ],
+    // удаление спрятано здесь: подальше от основных кнопок + своё подтверждение
+    extra: { label: '🗑 Удалить панель', onClick: () => deleteGroup(group) },
   });
   if (values) {
     store.mutate(() => { group.name = values.name.trim() || 'Без названия'; group.accent = values.accent; });
@@ -597,11 +604,14 @@ async function renderStatus() {
     if (sites.length) parts.push(`${sites.length} ${plural(sites.length, 'сайт', 'сайта', 'сайтов')}`);
     if (groups.length) parts.push(`${groups.length} ${plural(groups.length, 'панель', 'панели', 'панелей')}`);
     ui.status.textContent = `${parts.join(' · ') || 'пусто'} · синхронизация: ${size} из 100 КБ (${pct}%)`;
-    const account = await store.syncAccount();
-    ui.syncChip.textContent = account ? '☁ ' + account.split('@')[0] : '☁ offline';
-    ui.syncChip.classList.toggle('warn', !account);
-    ui.syncChip.title = account
-      ? `Конфиг синхронизируется через аккаунт ${account}`
+    const sync = await store.syncAccount();
+    const email = sync.email || '';
+    ui.syncChip.textContent = email
+      ? '☁ ' + email.split('@')[0]
+      : (sync.available ? '☁ синхр.' : '☁ offline');
+    ui.syncChip.classList.toggle('warn', !sync.available);
+    ui.syncChip.title = sync.available
+      ? (email ? `Конфиг синхронизируется через аккаунт ${email}` : 'Вход в Chrome выполнен — конфиг синхронизируется через ваш аккаунт')
       : 'Войдите в Chrome под аккаунтом Google — конфиг начнёт синхронизироваться';
   } catch { /* не критично */ }
 }
@@ -715,8 +725,12 @@ export async function boot() {
 
   publishFlags();
   processPendingAdd();
+  // заявка на добавление: событие хранилища ИЛИ явное сообщение от worker'а
   chrome.storage?.local?.onChanged?.addListener((changes, area) => {
     if (area === 'local' && changes[PENDING_KEY]?.newValue) processPendingAdd();
+  });
+  chrome.runtime?.onMessage?.addListener((msg) => {
+    if (msg?.type === 'sm-pending-add') processPendingAdd();
   });
 
   renderStatus();
