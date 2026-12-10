@@ -7,6 +7,10 @@
  */
 
 import * as store from './store.js';
+import {
+  bindPanels, getCols, GAP, CELL_H, pitchX, cellFromPoint,
+  firstFreePos, occupantAt, dropOnGrid, fitColumns, hasPanelsNear,
+} from './grid.js';
 import { applyBackground, PRESETS, saveLocalImage } from './background.js';
 import { attachThumbnail, domainHue, safeHost } from './thumbs.js';
 import { siteDialog, formDialog, confirmDialog, insertChooser, groupListDialog } from './dialog.js';
@@ -313,138 +317,8 @@ function chipsDropIndex(chips, event) {
 
 /* ------------------------------------ свободная сетка: координаты ячеек */
 
-const GAP = 14;
-const CELL_H = 96;
-let cols = 8;
-
-const pitchX = () => (ui.panels.clientWidth - GAP * (cols - 1)) / cols + GAP;
-
-function cellFromPoint(e) {
-  const rect = ui.panels.getBoundingClientRect();
-  const x = Math.floor((e.clientX - rect.left) / pitchX());
-  const y = Math.floor((e.clientY - rect.top) / (CELL_H + GAP));
-  return {
-    x: Math.max(0, Math.min(cols - 1, Number.isFinite(x) ? x : 0)),
-    y: Math.max(0, Number.isFinite(y) ? y : 0),
-  };
-}
-
-function allPlaced() {
-  const s = store.getState();
-  return [...s.sites, ...s.groups];
-}
-
-function occupantAt(cell, except) {
-  return allPlaced().find((o) => o !== except && o.pos && o.pos.x === cell.x && o.pos.y === cell.y);
-}
-
-function firstFreePos() {
-  for (let y = 0; y < 200; y++) {
-    for (let x = 0; x < cols; x++) {
-      if (!occupantAt({ x, y })) return { x, y };
-    }
-  }
-  return { x: 0, y: 0 };
-}
-
-/**
- * Ставит объект в любую ячейку: пусто — переезд; занято — меняемся местами
- * (или, у переносимого без координат, occupant остаётся, новичок ищет место).
- */
-function placeAt(obj, cell) {
-  if (!obj.pos && occupantAt(cell, obj)) {
-    store.mutate(() => { obj.pos = { ...firstFreePos() }; });
-    return;
-  }
-  const occupant = occupantAt(cell, obj);
-  const from = obj.pos ? { ...obj.pos } : null;
-  store.mutate(() => {
-    if (occupant && from) occupant.pos = { ...from };
-    obj.pos = { ...cell };
-  });
-}
-
-const posKey = (p) => p.y * 1000 + p.x; // cols ≤ 8 — 1000 с запасом
-
-function nextCell(cell) {
-  return cell.x + 1 < cols
-    ? { x: cell.x + 1, y: cell.y }
-    : { x: 0, y: cell.y + 1 };
-}
-
-function nextFreeCell(start, occupied) {
-  let c = { ...start };
-  for (let guard = 0; guard < cols * 200; guard++) {
-    if (!occupied.has(`${c.x},${c.y}`)) return c;
-    c = nextCell(c);
-  }
-  return c;
-}
-
-function hasPanelsNear(cell) {
-  return store.getState().groups.some((g) => g.pos
-    && Math.abs(g.pos.y - cell.y) <= 1 && Math.abs(g.pos.x - cell.x) <= 1);
-}
-
-/** Панель BETWEEN других: встаёт в точку дропа, остальные сдвигаются на клетку вперёд. */
-function insertGroupAt(group, cell) {
-  const others = allPlaced()
-    .filter((o) => o !== group && o.pos)
-    .sort((a, b) => posKey(a.pos) - posKey(b.pos));
-  const key = posKey(cell);
-  const moving = others.filter((o) => posKey(o.pos) >= key);
-  const occupied = new Set(others
-    .filter((o) => posKey(o.pos) < key)
-    .map((o) => `${o.pos.x},${o.pos.y}`));
-
-  store.mutate(() => {
-    group.pos = { ...cell };             // целевая клетка за перетаскиваемой
-    occupied.add(`${cell.x},${cell.y}`);
-    let cursor = nextCell(cell);         // сдвигаемые начинают со следующей
-    for (const obj of moving) {
-      const dest = nextFreeCell(cursor, occupied);
-      obj.pos = dest;
-      occupied.add(`${dest.x},${dest.y}`);
-      cursor = nextCell(dest);
-    }
-  });
-}
-
-function dropOnGrid(payload, cell) {
-  const state = store.getState();
-  if (payload.kind === 'group') {
-    const g = state.groups.find((x) => x.id === payload.groupId);
-    if (g) {
-      if (hasPanelsNear(cell)) insertGroupAt(g, cell);
-      else placeAt(g, cell); // пустое место вдали от панелей — просто переезд
-    }
-    return;
-  }
-  const found = findItem(payload.itemId);
-  if (!found) return;
-  if (found.group) {
-    // плитка вытащена из панели на сетку — разгруппировываем
-    store.mutate(() => {
-      const i = found.group.items.indexOf(found.item);
-      if (i >= 0) found.group.items.splice(i, 1);
-      found.item.pos = null;
-      state.sites.push(found.item);
-    });
-  }
-  placeAt(found.item, cell);
-}
-
-/** Пересчёт числа колонок при смене ширины: позиции перекладываем по порядку. */
-function fitColumns() {
-  const w = ui.panels.clientWidth;
-  const target = Math.max(4, Math.min(8, Math.floor((w + GAP) / (150 + GAP))));
-  if (target === cols || w === 0) return;
-  cols = target;
-  const items = allPlaced().filter((o) => o.pos).sort((a, b) => a.pos.y - b.pos.y || a.pos.x - b.pos.x);
-  store.mutate(() => {
-    items.forEach((o, i) => { o.pos = { x: i % cols, y: Math.floor(i / cols) }; });
-  });
-}
+// Геометрия сетки и расстановка ячеек вынесены в js/grid.js (импортировано выше),
+// чтобы правки drag & drop не задевали рендер и состояние.
 
 function wireGrid() {
   let hint = null;
@@ -752,7 +626,7 @@ function render() {
   fitColumns();
   ui.panels.textContent = '';
   const state = store.getState();
-  ui.panels.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  ui.panels.style.gridTemplateColumns = `repeat(${getCols()}, minmax(0, 1fr))`;
 
   for (const item of state.sites) ui.panels.append(siteCell(item));
   for (const group of state.groups) ui.panels.append(groupCell(group));
@@ -961,6 +835,7 @@ function wireGlobal() {
 
 export async function boot() {
   await store.init();
+  bindPanels(() => ui.panels);
   applyTheme();
   buildPresetGrid();
   wireDrawer();
