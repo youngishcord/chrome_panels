@@ -63,15 +63,18 @@ export function formDialog({ title, fields, okLabel = 'Сохранить', dang
         ...f.options.map((o) => el('option', {
           value: o.value, selected: String(o.value) === String(f.value) ? 'selected' : null,
         }, o.label)))
-      : el(f.type === 'textarea' ? 'textarea' : 'input', {
-          name: f.name,
-          type: f.type || 'text',
-          value: f.value ?? '',
-          placeholder: f.placeholder ?? '',
-          rows: f.type === 'textarea' ? 3 : null,
-          spellcheck: 'false',
-          autocomplete: 'off',
-        });
+      : f.type === 'checkbox'
+        ? el('input', { name: f.name, type: 'checkbox' })
+        : el(f.type === 'textarea' ? 'textarea' : 'input', {
+            name: f.name,
+            type: f.type || 'text',
+            value: f.value ?? '',
+            placeholder: f.placeholder ?? '',
+            rows: f.type === 'textarea' ? 3 : null,
+            spellcheck: 'false',
+            autocomplete: 'off',
+          });
+    if (f.type === 'checkbox' && f.value) input.checked = true;
     inputs.set(f.name, input);
     wrap.append(
       el('label', { class: 'field' },
@@ -90,7 +93,10 @@ export function formDialog({ title, fields, okLabel = 'Сохранить', dang
   const submit = el('button', { class: danger ? 'primary danger' : 'primary', type: 'button' }, okLabel);
   submit.addEventListener('click', () => {
     const values = {};
-    for (const [name, input] of inputs) values[name] = input.value.trim?.() ?? input.value;
+    for (const f of fields) {
+      const input = inputs.get(f.name);
+      values[f.name] = f.type === 'checkbox' ? input.checked : (input.value.trim?.() ?? input.value);
+    }
     for (const f of fields) {
       const node = inputs.get(f.name);
       if (f.required && !values[f.name]) {
@@ -112,9 +118,12 @@ export function formDialog({ title, fields, okLabel = 'Сохранить', dang
   cancel.addEventListener('click', () => settle(null));
   actions.append(cancel, submit);
 
-  // Enter в полях = ок
+  // Enter в полях = ок (пробел в чекбокс не трогаем)
   dlg.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); submit.click(); }
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') {
+      e.preventDefault();
+      submit.click();
+    }
   });
 
   return promise;
@@ -133,10 +142,19 @@ export async function siteDialog(site = {}) {
         name: 'title', label: 'Название', value: site.title || '',
         placeholder: 'Оставьте пустым — подставим из домена',
       },
+      {
+        name: 'autoColor', label: 'Авто-цвет (из фавиконки)', type: 'checkbox', value: !site.color,
+        hint: 'Включите, чтобы плитка крашилась автоматически по цвету сайта',
+      },
+      {
+        name: 'color', label: 'Цвет плитки', type: 'color', value: site.color || '#7c5cff',
+        hint: 'Действует, когда авто-цвет выключен',
+      },
     ],
   });
   if (!values) return null;
-  return { url: normalizeUrl(values.url), title: values.title || titleFromUrl(values.url) };
+  const base = { url: normalizeUrl(values.url), title: values.title || titleFromUrl(values.url) };
+  return values.autoColor ? { ...base, color: null } : { ...base, color: values.color };
 }
 
 export function confirmDialog(title, message, { danger = false, okLabel = 'Удалить', cancelLabel = 'Отмена' } = {}) {

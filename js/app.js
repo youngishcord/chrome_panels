@@ -476,11 +476,11 @@ async function addGroup() {
     okLabel: 'Создать',
     fields: [
       { name: 'name', label: 'Название группы', required: true, placeholder: 'Работа, Игры, Новости…' },
-      { name: 'accent', label: 'Цвет-метка', type: 'color', value: '#7c5cff' },
     ],
   });
   if (!values) return;
-  const group = { id: uid(), name: values.name.trim(), accent: values.accent, items: [], pos: firstFreePos() };
+  // accent = null — цвет-метка по умолчанию; задать вручную можно через «Править»
+  const group = { id: uid(), name: values.name.trim(), accent: null, items: [], pos: firstFreePos() };
   store.mutate((s) => s.groups.push(group));
   toast(`Панель «${group.name}» создана — перетащите в неё плитки`);
 }

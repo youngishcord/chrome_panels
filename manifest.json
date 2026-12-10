@@ -17,5 +17,6 @@
     "service_worker": "js/sw.js"
   },
   "permissions": ["storage", "identity", "tabs", "contextMenus"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "optional_permissions": ["history"]
 }

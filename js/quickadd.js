@@ -31,8 +31,9 @@ export async function processPendingAdd() {
 
 async function addSiteToChosenPanel({ url, title }) {
   const groups = store.getState().groups;
-  const options = groups.map((g) => ({ value: g.id, label: g.name }));
-  options.push({ value: 'pool', label: 'Сетка (без группы)' });
+  // сетка — вариант по умолчанию (первый в списке), группы — ниже
+  const options = [{ value: 'pool', label: 'Сетка (без группы)' }];
+  options.push(...groups.map((g) => ({ value: g.id, label: g.name })));
   options.push({ value: '__new__', label: '＋ Новая панель…' });
   const values = await formDialog({
     title: 'Добавить сайт',

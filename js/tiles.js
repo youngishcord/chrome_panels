@@ -8,6 +8,28 @@
 import * as store from './store.js';
 import { el, uid, normalizeUrl, titleFromUrl } from './util.js';
 import { getThumb, domainHue, safeHost } from './thumbs.js';
+import { accentFor, ensureAccent, manualAccent } from './sitecolor.js';
+
+/**
+ * Окрашивает плитку: ручной цвет (item.color) приоритетнее; иначе — цвет
+ * из фавиконки (сразу из кэша или после анализа); до результата действует
+ * градиент оттенка домена (--hue).
+ */
+function bindTileAccent(tile, item) {
+  const apply = (accent) => {
+    tile.style.setProperty('--tile-bg', accent.bg);
+    tile.style.setProperty('--tile-ink', accent.ink);
+  };
+  if (item.color) {
+    const accent = manualAccent(item.color);
+    if (accent) apply(accent);
+    return;
+  }
+  tile.style.setProperty('--hue', domainHue(item.url));
+  const accent = accentFor(item.url);
+  if (accent) apply(accent);
+  else ensureAccent(item.url, (a) => { if (a) apply(a); });
+}
 
 /**
  * Логотип плитки: <img> из кэша иконок + цветная буква-подложка.
@@ -33,7 +55,7 @@ export function logoNode(item, mini = false) {
  * @param {object} [opts] — { className, dataset, style }
  */
 export function siteTile(item, tools = [], opts = {}) {
-  return el('a', {
+  const tile = el('a', {
     class: opts.className ?? 'tile',
     href: item.url,
     title: `${item.title || ''} — ${item.url}`,
@@ -45,6 +67,8 @@ export function siteTile(item, tools = [], opts = {}) {
       el('span', { class: 'label-title' }, item.title || safeHost(item.url))),
     el('span', { class: 'tile-tools' }, ...tools),
   );
+  bindTileAccent(tile, item);
+  return tile;
 }
 
 /** Первая ссылка из drag-события браузера (uri-list или plain text). */
