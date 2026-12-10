@@ -409,6 +409,14 @@ body[data-edit='on'] .chip-mini .chip-tools { display: flex; }
 }
 .add-cell:hover { background: rgba(255, 255, 255, 0.08); border-color: #fff; }
 
+/* пустой слот матрицы в режиме правки — пунктирная рамка-подсказка */
+.empty-slot {
+  min-height: 96px;
+  border-radius: var(--radius);
+  border: 1.5px dashed rgba(255, 255, 255, 0.25);
+  background: transparent;
+}
+
 /* ---------------------------------------------------------------- empty */
 
 .empty {

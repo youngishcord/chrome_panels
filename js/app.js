@@ -8,7 +8,7 @@
 
 import * as store from './store.js';
 import {
-  bindPanels, COLS, GAP, CELL_H, pitchX, cellFromPoint,
+  bindPanels, COLS, ROWS, GAP, CELL_H, pitchX, cellFromPoint,
   firstFreePos, occupantAt, dropOnGrid,
 } from './grid.js';
 import { applyBackground, PRESETS, saveLocalImage } from './background.js';
@@ -630,9 +630,30 @@ function render() {
   for (const group of state.groups) ui.panels.append(groupCell(group));
 
   if (editMode) {
-    ui.panels.append(el('button', {
-      class: 'add-cell', title: 'Создать панель-группу', onClick: addGroup,
-    }, el('span', {}, '＋ панель')));
+    // в режиме правки показываем все свободные слоты матрицы пунктиром;
+    // кнопка «＋ панель» занимает первый свободный слот
+    const taken = new Set();
+    for (const it of [...state.sites, ...state.groups]) {
+      if (it.pos) taken.add(`${it.pos.x},${it.pos.y}`);
+    }
+    let firstFree = null;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (taken.has(`${x},${y}`)) continue;
+        const style = `grid-column:${x + 1}; grid-row:${y + 1};`;
+        if (!firstFree) {
+          firstFree = { x, y };
+          ui.panels.append(el('button', {
+            class: 'add-cell', title: 'Создать панель-группу', onClick: addGroup,
+            style,
+          }, el('span', {}, '＋ панель')));
+        } else {
+          ui.panels.append(el('div', {
+            class: 'empty-slot', 'aria-hidden': 'true', style,
+          }));
+        }
+      }
+    }
   }
 
   ui.empty.hidden = state.groups.length > 0 || state.sites.length > 0;
