@@ -23,7 +23,7 @@ import { applyBackground } from './background.js';
 import { siteTile, logoNode, urlFromTransfer, createSiteFromUrl } from './tiles.js';
 import { stackGroups, splitMerged, groupTilesById } from './merge.js';
 import { applyTheme, wireDrawer, refreshControls, buildPresetGrid, setLocalBackground } from './drawer.js';
-import { publishFlags, enforceSingleTab } from './singletab.js';
+import { publishFlags } from './singletab.js';
 import { processPendingAdd, PENDING_KEY } from './quickadd.js';
 import { siteDialog, formDialog, confirmDialog, insertChooser } from './dialog.js';
 import { safeHost } from './thumbs.js';
@@ -714,7 +714,6 @@ export async function boot() {
   store.onError((message) => toast(message, { type: 'error', timeout: 9000 }));
 
   publishFlags();
-  enforceSingleTab();
   processPendingAdd();
   chrome.storage?.local?.onChanged?.addListener((changes, area) => {
     if (area === 'local' && changes[PENDING_KEY]?.newValue) processPendingAdd();

@@ -1,39 +1,42 @@
 /**
  * Режим «держать ровно одну вкладку Start Menu».
  *
- * Основной контроль живёт в sw.js (service worker ловит все новые вкладки).
- * Здесь — тот же алгоритм для страницы при загрузке: подстраховка для вкладок,
- * открытых до готовности worker'а.
+ * Всю дедупликацию делает service worker (sw.js): он ловит создание новых
+ * вкладок и закрывает дубликаты на месте, переводя фокус на старейшую
+ * стартовую вкладку-хранителя. Страница делает только два дела:
+ *   publishFlags()        — публикует флаг для worker'а при загрузке/изменении;
+ *   enforceSingleTabNow() — схлопывает уже открытые дубликаты, когда настройка
+ *                           только что включена (worker новых событий не ловит).
  */
 
 import * as store from './store.js';
 
-export const FLAGS_KEY = 'sm:flags';
+export const FLAGS_KEY = 'sm:flags'; // должно совпадать со sw.js
 
-/** Публикует флаг singleTab в sync, чтобы sw.js знал режим. */
+/** Публикует флаг singleTab для worker'а (local — мгновенно, sync — резерв). */
 export function publishFlags() {
-  try {
-    chrome.storage.sync.set({
-      [FLAGS_KEY]: { singleTab: Boolean(store.getState().settings.singleTab) },
-    });
-  } catch { /* не критично */ }
+  const flags = { singleTab: Boolean(store.getState().settings.singleTab) };
+  try { chrome.storage.local.set({ [FLAGS_KEY]: flags }); } catch { /* не критично */ }
+  try { chrome.storage.sync.set({ [FLAGS_KEY]: flags }); } catch { /* не критично */ }
 }
 
-/** Если открыт дубликат стартовой вкладки — переключаемся на старейший и закрываем себя. */
-export async function enforceSingleTab() {
+/**
+ * Немедленно схлопнуть дубликаты: хранителем становится старейшая стартовая
+ * вкладка, остальные закрываются, фокус — на хранителя.
+ */
+export async function enforceSingleTabNow() {
   try {
-    if (!store.getState().settings.singleTab) return;
-    if (!chrome.tabs?.getCurrent || !chrome.runtime?.getURL) return;
-    const mine = await chrome.tabs.getCurrent();
-    if (!mine) return;
-    const older = (await chrome.tabs.query({ url: chrome.runtime.getURL('newtab.html') }))
-      .filter((t) => t.id !== mine.id && t.id < mine.id);
-    if (!older.length) return;
-    const sameWindow = older.filter((t) => t.windowId === mine.windowId);
-    const target = (sameWindow.length ? sameWindow : older).sort((a, b) => a.id - b.id)[0];
-    await chrome.tabs.update(target.id, { active: true });
-    await chrome.tabs.remove(mine.id);
-  } catch (err) {
-    console.warn('[start-menu] дедупликация вкладок не удалась', err);
-  }
+    // при override Chrome может оставлять tab.url = 'chrome://newtab/' —
+    // считаем стартовой и страницу расширения, и internal-URL (как в sw.js)
+    const all = await chrome.tabs.query({});
+    const target = chrome.runtime.getURL('newtab.html');
+    const open = all.filter((t) => t.id >= 0
+      && (t.url === target || t.url === 'chrome://newtab/' || t.url === 'chrome://newtab'));
+    if (open.length < 2) return;
+    const keeper = open.sort((a, b) => a.id - b.id)[0];
+    await chrome.tabs.update(keeper.id, { active: true });
+    for (const t of open) {
+      if (t.id !== keeper.id) await chrome.tabs.remove(t.id).catch(() => {});
+    }
+  } catch { /* не критично */ }
 }

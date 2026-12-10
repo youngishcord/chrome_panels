@@ -9,7 +9,7 @@ import * as store from './store.js';
 import { PRESETS, saveLocalImage } from './background.js';
 import { toast } from './toast.js';
 import { confirmDialog } from './dialog.js';
-import { publishFlags, enforceSingleTab } from './singletab.js';
+import { publishFlags, enforceSingleTabNow } from './singletab.js';
 import { firstFreePos } from './grid.js';
 import { el, uid, normalizeUrl, download } from './util.js';
 
@@ -84,7 +84,7 @@ export function wireDrawer(render) {
   document.getElementById('set-single-tab').addEventListener('change', (e) => {
     store.mutate((s) => { s.settings.singleTab = e.target.checked; });
     publishFlags();
-    if (e.target.checked) enforceSingleTab();
+    if (e.target.checked) enforceSingleTabNow();
   });
   document.getElementById('set-thumbs').addEventListener('change', (e) => {
     store.mutate((s) => { s.settings.thumbs = e.target.value; });
