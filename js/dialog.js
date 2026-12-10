@@ -156,24 +156,6 @@ export function confirmDialog(title, message, { danger = false, okLabel = 'Уд�
  * Меню «что добавить в панель»: обычная плитка или один из зарегистрированных
  * виджетов. resolve → {type:'site'} | {type:'widget', kind} | null.
  */
-/** Полный список элементов группы (для больших групп — по клику на «+N»). */
-export function groupListDialog(group) {
-  const list = el('div', { class: 'grouplist' });
-  for (const item of group.items) {
-    const label = item.type === 'widget' ? `🧩 ${item.kind}` : (item.title || item.url);
-    const row = item.type === 'site'
-      ? el('a', { class: 'grouplist-row', href: item.url, title: item.url }, el('span', {}, label))
-      : el('div', { class: 'grouplist-row' }, el('span', {}, label));
-    list.append(row);
-  }
-  const promise = promiseShell({ title: group.name, bodyNode: list });
-  const actions = active.dlg.querySelector('.modal-actions');
-  const closeBtn = el('button', { class: 'ghost', type: 'button' }, 'Закрыть');
-  closeBtn.addEventListener('click', () => settle(null));
-  actions.append(closeBtn);
-  return promise;
-}
-
 export function insertChooser(group) {
   const used = new Set(group.items.filter((i) => i.type === 'widget').map((i) => i.kind));
   const list = el('div', { class: 'chooser' });

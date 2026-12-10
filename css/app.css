@@ -282,51 +282,49 @@ body[data-titles='off'] .tile { padding: 10px; }
   box-shadow: var(--shadow-dial);
 }
 
-.chips {
-  flex: 1;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  min-height: 0;
-  overflow-y: auto;   /* группа — одна ячейка матрицы; лишние чипы скроллятся внутри */
-}
-
-.chip-mini {
-  border-radius: 8px;
-  min-height: 30px;
-  display: grid;
-  place-items: center;
-  padding: 2px 4px;
-  font-size: 9px;
-  font-weight: 600;
-  color: #fff;
-  text-decoration: none;
-  text-align: center;
-  overflow: hidden;
-  cursor: grab;
-  transition: filter 0.12s, transform 0.12s;
-  position: relative;
-}
-.chip-mini:hover { filter: brightness(1.18); }
-.chip-mini span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip-mini.dragging { opacity: 0.35; }
-
-.chip-count {
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px dashed rgba(255, 255, 255, 0.5);
-  color: #fff;
+/* компактная карточка панели-группы: клик открывает подменю-сетку */
+.group-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px;
   cursor: pointer;
-  font-weight: 700;
+  text-align: center;
 }
-
-.chip-tools {
+.group-compact:hover { transform: translateY(-2px); }
+.g-accent {
   position: absolute;
-  top: 1px;
-  right: 1px;
-  display: none;
-  gap: 2px;
+  top: 9px;
+  left: 10px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
 }
-.chip-tools .tool { width: 14px; height: 14px; font-size: 8px; }
+.g-count {
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(0, 0, 0, 0.32);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.g-preview {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+}
+.logo-wrap.mini { width: 26px; height: 26px; }
+.logo-wrap.mini .logo-fallback { font-size: 12px; }
+.g-preview-widget { font-size: 20px; }
+.g-preview-empty { font-size: 11px; color: var(--text-dim); }
 
 .g-name-row {
   display: flex;
@@ -347,38 +345,64 @@ body[data-titles='off'] .tile { padding: 10px; }
   white-space: nowrap;
   text-align: center;
 }
-input.g-name {
-  background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 6px;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 600;
-  text-align: center;
-  padding: 1px 4px;
-  outline: none;
-}
+/* ------------------------------------------------ подменю открытой панели */
 
-/* панель инструментов группы: всплывает по правому краю карточки */
-.g-tools {
+.group-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.go-backdrop {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  display: flex;
-  gap: 2px;
-  opacity: 0;
-  transform: translateY(-2px);
-  transition: opacity 0.15s, transform 0.15s;
-  z-index: 2;
+  inset: 0;
+  background: rgba(4, 2, 8, 0.55);
+  backdrop-filter: blur(4px);
 }
-.group-cell:hover .g-tools, body[data-edit='on'] .g-tools { opacity: 1; transform: none; }
-.g-tools .tool { width: 18px; height: 18px; font-size: 10px; }
-
-body[data-edit='on'] .chip-mini .chip-tools { display: flex; }
-
-/* виджет-чип (часы и пр. внутри группы) */
-.chip-widget { cursor: pointer; }
-.chip-widget .widget-body { display: grid; place-items: center; width: 100%; }
+.go-panel {
+  position: relative;
+  width: min(820px, 94vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: rgba(20, 12, 26, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--shadow-dial-hover);
+  overflow: hidden;
+}
+html[data-theme='light'] .go-panel { background: rgba(255, 255, 255, 0.96); }
+.go-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  flex-wrap: wrap;
+}
+.go-accent { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.go-name { margin: 0; font-size: 16px; }
+.go-count { font-size: 12px; color: var(--text-dim); }
+.go-actions { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.go-actions .btn { padding: 6px 11px; font-size: 12px; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.16); }
+.go-actions .btn:hover { background: rgba(255, 255, 255, 0.16); }
+html[data-theme='light'] .go-actions .btn { background: rgba(15, 23, 42, 0.06); border-color: #e2e8f0; }
+.go-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+  padding: 16px;
+  overflow: auto;
+  align-content: start;
+}
+.go-empty { grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 34px 10px; }
+.go-tile { min-height: 84px; padding: 10px; }
+.go-tile-widget { justify-content: center; }
+.go-tile-widget .widget-body { display: grid; place-items: center; width: 100%; }
+.go-drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .widget-clock-time { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .widget-clock-date { display: none; }
 

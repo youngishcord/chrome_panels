@@ -119,6 +119,7 @@ function normalize(raw) {
     accent: g.accent || null,
     pos: fixPos(g.pos),
     items: (Array.isArray(g.items) ? g.items : []).filter(Boolean).map(fixItem),
+    merged: fixMerged(g.merged),
   }));
   // расстановка по ячейкам: у кого pos нет — докидываем в свободные ячейки
   // (матрица 6×5; константы должны совпадать с COLS/ROWS в grid.js)
@@ -134,6 +135,20 @@ function normalize(raw) {
   }
   s.schema = SCHEMA;
   return s;
+}
+
+function fixMerged(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw
+    .filter((m) => m && typeof m === 'object')
+    .map((m) => ({
+      id: m.id || crypto.randomUUID(),
+      name: m.name || 'Панель',
+      accent: m.accent ?? null,
+      pos: fixPos(m.pos),
+      itemIds: Array.isArray(m.itemIds) ? m.itemIds.filter((x) => typeof x === 'string') : [],
+    }));
+  return out.length ? out : undefined;
 }
 
 function fixPos(pos) {
