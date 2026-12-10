@@ -117,16 +117,17 @@ function normalize(raw) {
     id: g.id || crypto.randomUUID(),
     name: typeof g.name === 'string' ? g.name : 'Без названия',
     accent: g.accent || null,
-    pos: fixPos(g.pos, 8),
+    pos: fixPos(g.pos),
     items: (Array.isArray(g.items) ? g.items : []).filter(Boolean).map(fixItem),
   }));
-  // расстановка по ячейкам: у кого pos нет — докидываем в конец сетки
+  // расстановка по ячейкам: у кого pos нет — докидываем в свободные ячейки
+  // (матрица 6×5; константы должны совпадать с COLS/ROWS в grid.js)
   const taken = [];
   for (const it of [...s.sites, ...s.groups]) {
-    it.pos = fixPos(it.pos, 8);
+    it.pos = fixPos(it.pos);
     if (!it.pos) {
       let y = 0, x = 0;
-      while (taken.some((t) => t.x === x && t.y === y)) { x += 1; if (x === 8) { x = 0; y += 1; } }
+      while (taken.some((t) => t.x === x && t.y === y)) { x += 1; if (x === 6) { x = 0; y += 1; } }
       it.pos = { x, y };
     }
     taken.push(it.pos);
@@ -135,8 +136,9 @@ function normalize(raw) {
   return s;
 }
 
-function fixPos(pos, cols) {
-  if (!pos || !Number.isInteger(pos.x) || !Number.isInteger(pos.y) || pos.x < 0 || pos.y < 0 || pos.x >= cols) return null;
+function fixPos(pos) {
+  if (!pos || !Number.isInteger(pos.x) || !Number.isInteger(pos.y)
+    || pos.x < 0 || pos.y < 0 || pos.x >= 6 || pos.y >= 5) return null;
   return { x: pos.x, y: pos.y };
 }
 

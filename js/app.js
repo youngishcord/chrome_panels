@@ -8,11 +8,11 @@
 
 import * as store from './store.js';
 import {
-  bindPanels, getCols, GAP, CELL_H, pitchX, cellFromPoint,
-  firstFreePos, occupantAt, dropOnGrid, fitColumns, hasPanelsNear,
+  bindPanels, COLS, GAP, CELL_H, pitchX, cellFromPoint,
+  firstFreePos, occupantAt, dropOnGrid,
 } from './grid.js';
 import { applyBackground, PRESETS, saveLocalImage } from './background.js';
-import { attachThumbnail, domainHue, safeHost } from './thumbs.js';
+import { getThumb, domainHue, safeHost } from './thumbs.js';
 import { siteDialog, formDialog, confirmDialog, insertChooser, groupListDialog } from './dialog.js';
 import { toast } from './toast.js';
 import { createWidgetItem, renderInto, widgetOptions } from './widgets.js';
@@ -83,8 +83,8 @@ function siteCell(item) {
   });
 
   const logo = el('span', { class: 'logo-wrap' });
-  const img = el('img', { alt: '', loading: 'lazy', decoding: 'async' });
-  attachThumbnail(img, item.url, S().thumbs);
+  // <img> переиспользуется между рендерами — иконки не моргают при перетаскивании
+  const img = getThumb(item.id, item.url, S().thumbs);
   const fallback = el('span', { class: 'logo-fallback', style: `--hue:${domainHue(item.url)}` },
     safeHost(item.url).slice(0, 1).toUpperCase());
   logo.append(img, fallback);
@@ -181,13 +181,13 @@ function widgetChip(item, group) {
 
 function groupCell(group) {
   const open = editMode || expanded.has(group.id);
-  const span2 = open && group.items.length > CAP_G;
+  // группа занимает ровно одну ячейку матрицы — как обычная панель
   const card = el('div', {
     class: 'group-cell',
     dataset: { groupId: group.id },
     draggable: 'true',
     style: group.pos
-      ? `grid-column:${group.pos.x + 1}; grid-row:${group.pos.y + 1}${span2 ? ' / span 2' : ''};`
+      ? `grid-column:${group.pos.x + 1}; grid-row:${group.pos.y + 1};`
       : '',
   });
 
@@ -324,7 +324,6 @@ function wireGrid() {
   let hint = null;
   const showHint = (cell) => {
     if (!hint) hint = el('div', { class: 'cell-hint', 'aria-hidden': 'true' });
-    hint.classList.toggle('insert', dragging?.kind === 'group' && hasPanelsNear(cell));
     // Абсолютное позиционирование: подсветка не добавляет ряд в сетку, иначе
     // центрированная матрица «прыгает» вверх при перетаскивании в нижние ряды.
     const px = pitchX();
@@ -623,10 +622,9 @@ function setEditMode(on) {
 
 function render() {
   runCleanups();
-  fitColumns();
   ui.panels.textContent = '';
   const state = store.getState();
-  ui.panels.style.gridTemplateColumns = `repeat(${getCols()}, minmax(0, 1fr))`;
+  ui.panels.style.gridTemplateColumns = `repeat(${COLS}, minmax(0, 1fr))`;
 
   for (const item of state.sites) ui.panels.append(siteCell(item));
   for (const group of state.groups) ui.panels.append(groupCell(group));

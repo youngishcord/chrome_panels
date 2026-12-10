@@ -9,10 +9,14 @@
  * Если не сработал ни один — остаётся цветная буква-подложка
  * (цвет считается хэшем от домена, офлайн).
  *
- * Важно: при каждом рендере (перетаскивание, ресайз) <img> пересоздаётся. Чтобы
- * иконки не «пропадали» на время повторного запроса, запоминаем рабочий источник
- * для домена (кэш) и ставим таймаут: если источник висит дольше FALLBACK_MS,
+ * Важно: при каждом рендере (перетаскивание, ресайз) DOM плиток пересоздаётся,
+ * но сами <img> НЕ пересоздаются: держим кэш загруженных элементов по id
+ * плитки (getThumb) и переиспользуем их — картинка не «моргает» между
+ * рендерами. Для ещё не загруженных запоминаем рабочий источник домена
+ * (кэш URL) и ставим таймаут: если источник висит дольше FALLBACK_MS,
  * сразу переключаемся на следующий, а не ждём медленную ошибку.
+ * Если источник уже в браузере (img.complete) — сразу показываем, без
+ * перехода opacity 0→1.
  *
  * provider: 'favicon' — цепочка выше; 'none' — никаких сетевых запросов,
  * только буква-подложка.
@@ -25,6 +29,7 @@ const S2 = (url) => `https://s2.google.com/s2/favicons?sz=128&domain_url=${encod
 
 const FALLBACK_MS = 1500; // сколько ждём текущий источник, прежде чем уйти на следующий
 const resolved = new Map(); // host -> уже проверенный рабочий URL иконки
+const imgCache = new Map(); // item.id -> { img, provider } — переиспользуемые <img> между рендерами
 
 export function faviconUrl(url) {
   return S2(url);
@@ -51,8 +56,9 @@ export function safeHost(url) {
  * @param {HTMLImageElement} img
  * @param {string} url
  * @param {'favicon'|'none'} provider
+ * @param {string} [key] — ключ в imgCache; при полном провале цепочки элемент из кэша убирается, чтобы следующий рендер повторил попытку
  */
-export function attachThumbnail(img, url, provider) {
+export function attachThumbnail(img, url, provider, key) {
   let timer = null;
   const stop = () => { clearTimeout(timer); img.onerror = null; img.onload = null; };
 
@@ -77,7 +83,12 @@ export function attachThumbnail(img, url, provider) {
   function useNext() {
     i += 1;
     if (i < chain.length) { img.src = chain[i]; arm(); }
-    else { stop(); img.removeAttribute('src'); img.dataset.state = 'none'; }
+    else {
+      stop();
+      img.removeAttribute('src');
+      img.dataset.state = 'none';
+      if (key) imgCache.delete(key); // следующий рендер повторит попытку
+    }
   }
 
   img.onload = () => {
@@ -89,7 +100,34 @@ export function attachThumbnail(img, url, provider) {
 
   img.dataset.state = 'loading';
   img.src = chain[0];
+  // источник уже в кэше браузера — показываем сразу, без «мерцания loading→icon»
+  if (img.complete && img.naturalWidth > 0) {
+    clearTimeout(timer);
+    resolved.set(host, img.src);
+    img.dataset.state = 'icon';
+    return stop;
+  }
   arm();
 
   return stop;
+}
+
+/**
+ * Возвращает <img> для плитки. Если для этого id уже есть элемент —
+ * переиспользуем его (загруженная картинка не мигает при пересоздании DOM).
+ * @param {string} key  — стабильный ключ (id плитки)
+ * @param {string} url
+ * @param {'favicon'|'none'} provider
+ */
+export function getThumb(key, url, provider) {
+  const cached = imgCache.get(key);
+  if (cached && cached.provider === provider && cached.url === url) return cached.img;
+
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  attachThumbnail(img, url, provider, key);
+  imgCache.set(key, { img, provider, url });
+  return img;
 }
