@@ -87,11 +87,13 @@ export function defaultState() {
       singleTab: false, // true: дубликаты старовой вкладки закрываются
       thumbs: 'favicon', // favicon (логотип) | none (без внешних запросов)
       background: {
-        kind: 'preset', // preset | color | url | local
+        kind: 'preset', // preset | color | images
         preset: 'lilac',
         color: '#101418',
-        url: '',
-        localId: null, // ключ в IndexedDB, синхронизировать нельзя
+        images: [], // [{ id, kind: 'url', url } | { id, kind: 'local', localId }]
+        current: 0, // индекс показываемой картинки
+        auto: false, // автосмена в случайном порядке
+        everyMin: 10, // интервал автосмены (минуты)
         dim: 0.45, // затемнение поверх картинки
       },
     },
@@ -100,12 +102,38 @@ export function defaultState() {
   };
 }
 
+/**
+ * Перевод старой модели фона (одиночные url/local) на список картинок.
+ * Заодно чистит мусор в images и держит current в границах.
+ */
+function migrateBackground(bg) {
+  if (bg.kind === 'url' && bg.url) {
+    bg.images = [{ id: crypto.randomUUID(), kind: 'url', url: bg.url }];
+    bg.kind = 'images';
+  } else if (bg.kind === 'local' && bg.localId) {
+    bg.images = [{ id: crypto.randomUUID(), kind: 'local', localId: bg.localId }];
+    bg.kind = 'images';
+  }
+  if (bg.kind !== 'images') return;
+  delete bg.url; delete bg.localId; // старые одиночные поля больше не нужны
+  bg.images = (Array.isArray(bg.images) ? bg.images : [])
+    .filter((im) => im && (im.localId || im.url))
+    .map((im) => ({
+      id: im.id || crypto.randomUUID(),
+      kind: im.localId ? 'local' : 'url',
+      url: im.localId ? '' : String(im.url || ''),
+      localId: im.localId || null,
+    }));
+  bg.current = Math.min(Math.max(0, Number(bg.current) || 0), Math.max(0, bg.images.length - 1));
+}
+
 /** Починка данных из старой/поврежденной версии: гарантируем все поля. */
 function normalize(raw) {
   const base = defaultState();
   if (!raw || typeof raw !== 'object') return base;
   const s = { ...base, ...raw, settings: { ...base.settings, ...raw.settings } };
   s.settings.background = { ...base.settings.background, ...(raw.settings?.background || {}) };
+  migrateBackground(s.settings.background);
   if (s.settings.thumbs === 'auto') s.settings.thumbs = 'favicon'; // скриншоты упразднены
   const fixItem = (it) => ({
     ...it,

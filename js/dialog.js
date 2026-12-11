@@ -8,6 +8,7 @@
 
 import { el, normalizeUrl, isValidUrl, titleFromUrl } from './util.js';
 import { listWidgets } from './widgets.js';
+import { iconNode } from './icons.js';
 
 const host = () => document.getElementById('dialog-host');
 
@@ -121,7 +122,8 @@ export function formDialog({ title, fields, okLabel = 'Сохранить', dang
 
   // редкое действие (например, удаление) — слева, подальше от «Сохранить»
   if (extra) {
-    const btn = el('button', { class: extra.className || 'ghost danger-text', type: 'button' }, extra.label);
+    const btn = el('button', { class: extra.className || 'ghost danger-text', type: 'button' },
+      ...(extra.icon ? [iconNode(extra.icon, 13)] : []), extra.label);
     btn.addEventListener('click', () => { settle(null); extra.onClick?.(); });
     actions.prepend(btn);
   }
@@ -161,7 +163,7 @@ export async function siteDialog(site = {}, { onDelete = null } = {}) {
       },
     ],
     // удаление спрятано здесь: подальше от «Добавить/Сохранить», чем была кнопка ✕ на плитке
-    extra: site.id && onDelete ? { label: '🗑 Удалить', onClick: onDelete } : null,
+    extra: site.id && onDelete ? { label: 'Удалить', icon: 'trash', onClick: onDelete } : null,
   });
   if (!values) return null;
   const base = { url: normalizeUrl(values.url), title: values.title || titleFromUrl(values.url) };
@@ -191,17 +193,17 @@ export function insertChooser(group) {
 
   const add = (value, icon, label) => {
     const btn = el('button', { class: 'chooser-item', type: 'button' },
-      el('span', { class: 'chooser-icon' }, icon),
+      iconNode(icon, 18),
       el('span', {}, label),
     );
     btn.addEventListener('click', () => settle(value));
     list.append(btn);
   };
 
-  add({ type: 'site' }, '🔗', 'Сайт');
+  add({ type: 'site' }, 'link', 'Сайт');
   for (const k of listWidgets()) {
     if (used.has(k.kind)) continue;
-    add({ type: 'widget', kind: k.kind }, k.icon || '🧩', k.name);
+    add({ type: 'widget', kind: k.kind }, k.icon || 'widget', k.name);
   }
 
   const promise = promiseShell({ title: 'Добавить в «' + group.name + '»', bodyNode: list });

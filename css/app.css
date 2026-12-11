@@ -70,6 +70,9 @@ body[data-bg='preset'][data-bg-skip-vignette='1'] #bg-layer::after { display: no
 }
 
 .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 4px 10px;
   border-radius: 999px;
   background: rgba(20, 12, 26, 0.45);
@@ -428,8 +431,6 @@ html[data-theme='light'] .go-actions .btn { background: rgba(15, 23, 42, 0.06); 
 .go-tile-widget { justify-content: center; }
 .go-tile-widget .widget-body { display: grid; place-items: center; width: 100%; }
 .go-drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
-.widget-clock-time { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.widget-clock-date { display: none; }
 
 /* дроп-подсказки */
 .drop-hint {
@@ -486,6 +487,9 @@ html[data-theme='light'] .go-actions .btn { background: rgba(15, 23, 42, 0.06); 
 /* --------------------------------------------------------------- кнопки */
 
 .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   padding: 8px 14px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
@@ -501,6 +505,23 @@ html[data-theme='light'] .go-actions .btn { background: rgba(15, 23, 42, 0.06); 
 .btn.primary:hover { background: #e2e8f0; }
 .btn.danger { background: var(--danger); color: #fff; border-color: transparent; }
 .danger-text { color: #ffc46b; }
+
+/* --------------------------------------------------------------- иконки */
+
+/* UI-иконка: форма SVG через mask, закраска currentColor — цвет наследуется
+   от текста кнопки (белый, hover-акцент и т. д.) независимо от файла SVG. */
+.ui-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  background-color: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+}
 
 /* --------------------------------------------------------------- статус */
 
@@ -659,3 +680,15 @@ html[data-theme='dark'] .modal-actions .btn.primary { background: var(--accent);
   .stage { padding: 8px 12px 24px; }
   .dial { gap: 10px; }
 }
+
+/* --------------------------------------------- слайд-шоу картинок фона */
+.img-list { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.img-row { position: relative; cursor: pointer; }
+.img-thumb {
+  display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover;
+  border-radius: 8px; border: 2px solid transparent;
+  background: rgba(148, 163, 184, 0.12);
+}
+.img-row.on .img-thumb { border-color: var(--accent); }
+.img-del { position: absolute; top: 4px; right: 4px; }
+.file-btn { display: inline-flex; align-items: center; gap: 7px; }

@@ -6,8 +6,9 @@
  */
 
 import * as store from './store.js';
-import { PRESETS, saveLocalImage } from './background.js';
+import { PRESETS, saveLocalImage, localImageUrl, deleteLocalImage } from './background.js';
 import { toast } from './toast.js';
+import { iconButton } from './icons.js';
 import { confirmDialog } from './dialog.js';
 import { publishFlags, enforceSingleTabNow } from './singletab.js';
 import { firstFreePos } from './grid.js';
@@ -23,14 +24,88 @@ export function applyTheme() {
   document.body.dataset.titles = store.getState().settings.showTitles ? 'on' : 'off';
 }
 
-/** Локальная картинка фоном (Blob в IndexedDB, в sync уезжает только id). */
-export async function setLocalBackground(file) {
-  const id = await saveLocalImage(file);
+/** Добавить локальный файл в слайд-шоу (Blob в IndexedDB, в sync уезжает только id). */
+export async function addBackgroundFile(file) {
+  try {
+    const id = await saveLocalImage(file);
+    store.mutate((s) => {
+      const bg = s.settings.background;
+      bg.images.push({ id: uid(), kind: 'local', localId: id });
+      bg.kind = 'images';
+      bg.current = bg.images.length - 1;
+    });
+    toast('Картинка добавлена в слайд-шоу (файл — только на этом устройстве)');
+  } catch {
+    toast('Не удалось сохранить картинку', { type: 'error' });
+  }
+}
+
+/** Добавить картинку по ссылке в слайд-шоу. */
+export function addBackgroundUrl(url) {
   store.mutate((s) => {
-    s.settings.background.kind = 'local';
-    s.settings.background.localId = id;
+    const bg = s.settings.background;
+    bg.images.push({ id: uid(), kind: 'url', url });
+    bg.kind = 'images';
+    bg.current = bg.images.length - 1;
   });
-  toast('Фон обновлён (только на этом устройстве — картинки не синхронизируются)');
+}
+
+/** Удалить картинку из слайд-шоу (локальный файл — вместе с IndexedDB). */
+export function removeImage(im) {
+  store.mutate((s) => {
+    const bg = s.settings.background;
+    bg.images = bg.images.filter((x) => x.id !== im.id);
+    if (bg.current >= bg.images.length) bg.current = 0;
+  });
+  if (im.localId) deleteLocalImage(im.localId);
+}
+
+let lastImagesSig = null; // сигнатура списка картинок — перестраиваем только при изменениях
+
+/** Перестроить список картинок, только если список реально изменился. */
+export function syncImageList(bg) {
+  const sig = JSON.stringify(bg.images || []);
+  if (sig === lastImagesSig) return;
+  lastImagesSig = sig;
+  document.getElementById('bg-next').disabled = (bg.images || []).length < 2;
+  renderImageList(bg);
+}
+
+/** Подсветить текущую миниатюру (дёшево, без перестройки списка). */
+export function syncImageHighlight(bg) {
+  const wrap = document.getElementById('bg-images');
+  if (!wrap || !wrap.children.length) return;
+  [...wrap.querySelectorAll('.img-row')].forEach((row, i) => row.classList.toggle('on', i === bg.current));
+}
+
+/** Список картинок с миниатюрами: клик — показать, ✕ — удалить. */
+async function renderImageList(bg) {
+  const wrap = document.getElementById('bg-images');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  const list = Array.isArray(bg.images) ? bg.images : [];
+  if (!list.length) {
+    wrap.append(el('p', { class: 'hint' }, 'Картинк пока нет — добавьте ссылку или файл.'));
+    return;
+  }
+  for (const [i, im] of list.entries()) {
+    const row = el('div', { class: 'img-row' + (i === bg.current ? ' on' : '') });
+    const img = el('img', { class: 'img-thumb' });
+    if (im.localId) {
+      const u = await localImageUrl(im.localId);
+      if (u) img.src = u;
+    } else {
+      img.src = im.url;
+    }
+    const del = iconButton({ icon: 'close', label: '', className: 'img-del tool danger', title: 'Удалить картинку' });
+    del.addEventListener('click', (e) => { e.stopPropagation(); removeImage(im); });
+    row.addEventListener('click', () => {
+      if (i === bg.current) return;
+      store.mutate((s) => { s.settings.background.current = i; });
+    });
+    row.append(img, del);
+    wrap.append(row);
+  }
 }
 
 /** Актуализировать состояние контролов ящика по текущим настройкам. */
@@ -40,15 +115,17 @@ export function refreshControls() {
   document.getElementById('set-titles').checked = st.showTitles;
   document.getElementById('set-single-tab').checked = Boolean(st.singleTab);
   document.getElementById('set-thumbs').value = st.thumbs;
-  document.getElementById('bg-kind').value = st.background.kind;
-  document.getElementById('bg-color').value = st.background.color;
-  document.getElementById('bg-url').value = st.background.url;
-  document.getElementById('bg-dim').value = Math.round((st.background.dim ?? 0.45) * 100);
-  document.getElementById('bg-dim-value').textContent = Math.round((st.background.dim ?? 0.45) * 100) + '%';
-  document.getElementById('url-row').hidden = st.background.kind !== 'url';
-  document.getElementById('color-row').hidden = st.background.kind !== 'color';
-  document.getElementById('preset-row').hidden = st.background.kind !== 'preset';
-  document.getElementById('local-row').hidden = st.background.kind !== 'local';
+  const bg = st.background;
+  document.getElementById('bg-kind').value = bg.kind;
+  document.getElementById('bg-color').value = bg.color;
+  document.getElementById('bg-dim').value = Math.round((bg.dim ?? 0.45) * 100);
+  document.getElementById('bg-dim-value').textContent = Math.round((bg.dim ?? 0.45) * 100) + '%';
+  document.getElementById('preset-row').hidden = bg.kind !== 'preset';
+  document.getElementById('color-row').hidden = bg.kind !== 'color';
+  document.getElementById('images-row').hidden = bg.kind !== 'images';
+  document.getElementById('bg-auto').checked = Boolean(bg.auto);
+  document.getElementById('bg-every').value = String(bg.everyMin || 10);
+  syncImageList(bg);
   document.querySelectorAll('#preset-row .preset').forEach((b) => {
     b.classList.toggle('active', b.dataset.preset === st.background.preset && st.background.kind === 'preset');
   });
@@ -99,19 +176,36 @@ export function wireDrawer(render) {
   document.getElementById('bg-color').addEventListener('input', (e) => {
     store.mutate((s) => { s.settings.background.color = e.target.value; s.settings.background.kind = 'color'; });
   });
-  document.getElementById('bg-url').addEventListener('change', (e) => {
-    const url = normalizeUrl(e.target.value);
-    store.mutate((s) => {
-      s.settings.background.url = url;
-      if (url) s.settings.background.kind = 'url';
-    });
-    refreshControls();
-    render();
+  // слайд-шоу: добавление по ссылке
+  document.getElementById('bg-img-add').addEventListener('click', () => {
+    const input = document.getElementById('bg-img-url');
+    const url = normalizeUrl(input.value.trim());
+    if (!url) { toast('Введите ссылку на картинку', { type: 'error' }); return; }
+    addBackgroundUrl(url);
+    input.value = '';
   });
-  document.getElementById('bg-file').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (file) await setLocalBackground(file);
+  document.getElementById('bg-img-url').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); document.getElementById('bg-img-add').click(); }
+  });
+  // слайд-шоу: добавление файлов с диска
+  document.getElementById('bg-img-file').addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])];
+    for (const f of files) await addBackgroundFile(f);
     e.target.value = '';
+  });
+  // вручную: следующая картинка
+  document.getElementById('bg-next').addEventListener('click', () => {
+    store.mutate((s) => {
+      const bg = s.settings.background;
+      if (bg.images.length) bg.current = (bg.current + 1) % bg.images.length;
+    });
+  });
+  // авто-смена
+  document.getElementById('bg-auto').addEventListener('change', (e) => {
+    store.mutate((s) => { s.settings.background.auto = e.target.checked; });
+  });
+  document.getElementById('bg-every').addEventListener('change', (e) => {
+    store.mutate((s) => { s.settings.background.everyMin = Number(e.target.value) || 10; });
   });
   document.getElementById('bg-dim').addEventListener('input', (e) => {
     store.mutate((s) => { s.settings.background.dim = Number(e.target.value) / 100; });

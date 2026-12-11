@@ -3,11 +3,10 @@
  *
  * kind = 'preset' — готовый градиент (значение хранится в sync, копеечное по весу)
  * kind = 'color'  — сплошной цвет
- * kind = 'url'    — ссылка на картинку из интернета (тоже синхронизируется)
- * kind = 'local'  — загруженный пользователем файл; Blob лежит в IndexedDB
- *                   этого устройства, в sync уезжает только его id.
- *                   Картинку в sync отправлять нельзя: одна JPEG весит
- *                   больше всех 100 КБ лимита chrome.storage.sync.
+ * kind = 'images' — слайд-шоу: список картинок (по ссылкам или с диска).
+ *   Ссылки синхронизируются; файлы с диска лежат Blob'ами в IndexedDB этого
+ *   устройства, в sync уезжает только их id — jpeg тяжелее лимита chrome.storage.sync.
+ * 'url' и 'local' — устаревшие одиночные режимы, миграция в store.js при чтении.
  */
 
 const DB_NAME = 'start-menu';
@@ -58,6 +57,16 @@ async function idbGet(id) {
   });
 }
 
+async function idbDelete(id) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DB_STORE, 'readwrite');
+    tx.objectStore(DB_STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function saveLocalImage(file) {
   const id = crypto.randomUUID();
   await idbPut(id, file);
@@ -67,6 +76,11 @@ export async function saveLocalImage(file) {
 export async function localImageUrl(id) {
   const blob = await idbGet(id);
   return blob ? URL.createObjectURL(blob) : null;
+}
+
+/** Удалить локальный файл (при удалении картинки из списка). */
+export async function deleteLocalImage(id) {
+  try { await idbDelete(id); } catch { /* не критично */ }
 }
 
 /* -------------------------------------------------------------------- apply */
@@ -84,8 +98,19 @@ export async function applyBackground(background, host = document.body) {
   if (lastObjectUrl) { URL.revokeObjectURL(lastObjectUrl); lastObjectUrl = null; }
 
   let image = null;
-  if (background.kind === 'url' && background.url) {
-    image = background.url.trim();
+  if (background.kind === 'images') {
+    const list = Array.isArray(background.images) ? background.images : [];
+    if (list.length) {
+      const img = list[Math.min(Math.max(0, background.current | 0), list.length - 1)];
+      if (img.localId) {
+        image = await localImageUrl(img.localId);
+        if (image) lastObjectUrl = image;
+      } else {
+        image = (img.url || '').trim() || null;
+      }
+    }
+  } else if (background.kind === 'url' && background.url) {
+    image = background.url.trim(); // устаревший режим: на случай прямых старых данных
   } else if (background.kind === 'local' && background.localId) {
     image = await localImageUrl(background.localId);
     if (image) lastObjectUrl = image;

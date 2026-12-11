@@ -1,14 +1,14 @@
 /**
  * Реестр виджетов.
  *
- * Сейчас зарегистрирован только один демонстрационный виджет (часы),
- * но механизм рассчитан на расширение: чтобы добавить новый виджет,
- * вызовите defineWidget({...}) в любом месте (этот файл — удобная точка);
- * добавить экземпляр в панель можно через createWidgetItem(kind) + store.mutate().
+ * Зарегистрированных виджетов сейчас нет, но механизм сохранён: чтобы
+ * добавить виджет, вызовите defineWidget({...}) здесь; экземпляр в панель —
+ * createWidgetItem(kind) + store.mutate().
  *
  * Виджет хранится в панели как обычный элемент:
  *   { type: 'widget', id, kind, options: {...} }
  * options сериализуемы — они, как и всё остальное, уезжают в sync.
+ * icon в def — имя файла иконки из icons/ui/ (без расширения).
  */
 
 const registry = new Map();
@@ -62,52 +62,3 @@ export function renderInto(node, item) {
   const stop = def.render(node, item);
   return typeof stop === 'function' ? stop : undefined;
 }
-
-/* --------------------------------------------------------------- часовщик */
-
-const pad = (n) => String(n).padStart(2, '0');
-
-defineWidget({
-  kind: 'clock',
-  name: 'Часы',
-  icon: '🕒',
-  options: () => ({ seconds: false }),
-  render(el, item) {
-    const time = document.createElement('div');
-    time.className = 'widget-clock-time';
-    const date = document.createElement('div');
-    date.className = 'widget-clock-date';
-    el.append(time, date);
-
-    const draw = () => {
-      const now = new Date();
-      const h = now.getHours();
-      const m = pad(now.getMinutes());
-      const s = pad(now.getSeconds());
-      time.textContent = item.options?.seconds ? `${h}:${m}:${s}` : `${h}:${m}`;
-      date.textContent = now.toLocaleDateString('ru-RU', {
-        weekday: 'short', day: 'numeric', month: 'long',
-      });
-    };
-    draw();
-    const period = item.options?.seconds ? 1000 : 15000;
-    const timer = setInterval(draw, period);
-    return () => clearInterval(timer);
-  },
-});
-
-/* ------------------------------------------------------- шаблон для новых */
-
-// Пример, как описывать новый виджет — раскомментируйте и допишите render:
-//
-// defineWidget({
-//   kind: 'weather',
-//   name: 'Погода',
-//   icon: '⛅',
-//   options: () => ({ city: 'Москва' }),
-//   async edit(options) {
-//     const city = await promptDialog('Город', options.city);
-//     return city === null ? options : { ...options, city };
-//   },
-//   render(el, item) { /* ...fetch + DOM... */ },
-// });

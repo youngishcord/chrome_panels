@@ -10,15 +10,9 @@
   <div id="bg-layer" aria-hidden="true"></div>
 
   <header class="topbar">
-    <button id="btn-add-site" class="tb-btn" title="Добавить сайт">
-      <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
-    </button>
-    <button id="btn-edit" class="tb-btn" title="Режим правки (Ctrl+Shift+E)">
-      <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
-    </button>
-    <button id="btn-settings" class="tb-btn" title="Настройки">
-      <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.4 4c0-.5 0-1-.1-1.5l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-2.6-1.5L19 2.5h-4l-.4 2.6a7.6 7.6 0 0 0-2.6 1.5l-2.5-1-2 3.5 2.1 1.6c0 .5-.1 1-.1 1.5s0 1 .1 1.5L5.4 17.9l2 3.5 2.5-1c.8.7 1.7 1.2 2.6 1.5l.4 2.6h4l.4-2.6c.9-.3 1.8-.8 2.6-1.5l2.5 1 2-3.5-2.1-1.6c.1-.5.1-1 .1-1.5z"/></svg>
-    </button>
+    <button id="btn-add-site" class="tb-btn" data-icon="plus" data-icon-size="18" title="Добавить сайт"></button>
+    <button id="btn-edit" class="tb-btn" data-icon="pencil" data-icon-size="16" title="Режим правки (Ctrl+Shift+E)"></button>
+    <button id="btn-settings" class="tb-btn" data-icon="gear" data-icon-size="16" title="Настройки"></button>
     <span id="sync-chip" class="chip" title="Статус синхронизации"></span>
   </header>
 
@@ -31,8 +25,8 @@
         полупрозрачные ячейки с мини-чипами. Синхронизация через аккаунт
         Google, без своего сервера.</p>
       <div class="empty-actions">
-        <button id="btn-empty-add" class="btn primary">＋ Добавить сайт</button>
-        <button id="btn-add-group" class="btn ghost">Создать панель</button>
+        <button id="btn-empty-add" class="btn primary"><span data-icon="plus" data-icon-size="14"></span> Добавить сайт</button>
+        <button id="btn-add-group" class="btn ghost"><span data-icon="plus" data-icon-size="14"></span> Создать панель</button>
         <button id="btn-seed" class="btn ghost">Собрать из частых сайтов</button>
       </div>
     </section>
@@ -44,7 +38,7 @@
     <div class="drawer-panel">
       <header>
         <h2>Настройки</h2>
-        <button id="drawer-close" class="btn ghost" aria-label="Закрыть">✕</button>
+        <button id="drawer-close" class="btn ghost" data-icon="close" data-icon-size="14" aria-label="Закрыть"></button>
       </header>
 
       <section class="set-block">
@@ -52,27 +46,38 @@
         <label class="field"><span>Источник</span>
           <select id="bg-kind">
             <option value="preset">Готовый фон</option>
-            <option value="url">Картинка по ссылке (синхр.)</option>
-            <option value="local">Картинка с диска (только здесь)</option>
+            <option value="images">Слайд-шоу (несколько картинок)</option>
             <option value="color">Сплошной цвет</option>
           </select>
         </label>
         <div id="preset-row" class="preset-grid"></div>
-        <label id="url-row" class="field"><span>URL картинки</span>
-          <input id="bg-url" type="text" placeholder="https://…/photo.jpg" spellcheck="false">
-        </label>
         <label id="color-row" class="field"><span>Цвет</span>
           <input id="bg-color" type="color">
         </label>
-        <div id="local-row" class="field">
-          <span>Файл</span>
-          <input id="bg-file" type="file" accept="image/*">
-          <small>Хранится локально (IndexedDB): тяжелее лимита sync. На других устройствах останется выбранный там фон.</small>
+        <div id="images-row" class="field" hidden>
+          <span>Картинки <small>клик — показать, ✕ — удалить</small></span>
+          <div id="bg-images" class="img-list"></div>
+          <div class="row">
+            <input id="bg-img-url" type="text" placeholder="https://…/photo.jpg" spellcheck="false" style="flex:1;min-width:0">
+            <button id="bg-img-add" class="btn ghost" type="button"><span data-icon="plus" data-icon-size="13"></span> Добавить</button>
+          </div>
+          <label class="btn ghost file-btn"><span data-icon="plus" data-icon-size="13"></span> С диска (несколько файлов)<input id="bg-img-file" type="file" accept="image/*" multiple></label>
+          <div class="row" style="align-items:center">
+            <button id="bg-next" class="btn ghost" type="button">Следующая картинка</button>
+            <label class="inline" style="display:flex;gap:6px;align-items:center"><input id="bg-auto" type="checkbox"> авто-смена</label>
+            <select id="bg-every" style="width:auto">
+              <option value="5">каждые 5 мин</option>
+              <option value="10">каждые 10 мин</option>
+              <option value="30">каждые 30 мин</option>
+              <option value="60">каждые 60 мин</option>
+            </select>
+          </div>
+          <small>Файлы с диска хранятся локально (IndexedDB) и не синхронизируются; ссылки синхронизируются.</small>
         </div>
         <label class="field"><span>Затемнение <b id="bg-dim-value">45%</b></span>
           <input id="bg-dim" type="range" min="0" max="90" step="5">
         </label>
-        <p class="hint">Совет: перетащите картинку мышью в любое место страницы — она сразу станет фоном.</p>
+        <p class="hint">Совет: перетащите картинку мышью в любое место страницы — она сразу добавится в слайд-шоу.</p>
       </section>
 
       <section class="set-block">
@@ -111,7 +116,7 @@
           <button id="btn-export" class="btn ghost">Экспорт JSON</button>
           <label class="btn ghost file-btn">Импорт JSON<input id="btn-import" type="file" accept="application/json"></label>
         </div>
-        <button id="btn-reset" class="btn ghost danger-text">Удалить все панели</button>
+        <button id="btn-reset" class="btn ghost danger-text"><span data-icon="trash" data-icon-size="14"></span> Удалить все панели</button>
       </section>
     </div>
   </aside>

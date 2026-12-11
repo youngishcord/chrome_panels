@@ -22,11 +22,12 @@ import {
 import { applyBackground } from './background.js';
 import { siteTile, logoNode, urlFromTransfer, createSiteFromUrl } from './tiles.js';
 import { stackGroups, splitMerged, groupTilesById } from './merge.js';
-import { applyTheme, wireDrawer, refreshControls, buildPresetGrid, setLocalBackground } from './drawer.js';
+import { applyTheme, wireDrawer, refreshControls, buildPresetGrid, addBackgroundFile, syncImageList, syncImageHighlight } from './drawer.js';
 import { publishFlags } from './singletab.js';
 import { processPendingAdd, PENDING_KEY } from './quickadd.js';
 import { siteDialog, formDialog, confirmDialog, insertChooser } from './dialog.js';
 import { safeHost } from './thumbs.js';
+import { iconNode, hydrateStaticIcons } from './icons.js';
 import { toast } from './toast.js';
 import { createWidgetItem, renderInto, widgetOptions } from './widgets.js';
 import { el, isValidUrl, uid, dbg } from './util.js';
@@ -48,6 +49,7 @@ let editMode = false;
 const liveCleanups = new Map(); // stop()-функции живых виджетов
 let overlayGroupId = null;      // id открытой панели-подменю (или null)
 let lastBgSignature = null;     // не перенаваживать фон без изменения настроек
+let slideTimer = null;          // таймер автосмены слайд-шоу
 let dragging = null; // { kind: 'item' | 'group', ... } — кто сейчас тащится (.getData в dragover недоступен)
 
 // Долгое наведение панели на другую панель — автослияние через STACK_HOLD_MS
@@ -124,8 +126,9 @@ function blockClickInEditMode(tile) {
 
 function siteCell(item) {
   const cell = siteTile(item, [
-    // удаления на сетке нет (мисклик по ✕) — кнопка «🗑 Удалить» живёт в диалоге «✎ Править»
-    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item, () => removeItem(null, item)); } }, '✎'),
+    // удаления на сетке нет (мисклик) — кнопка «Удалить» живёт в диалоге «Править»
+    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item, () => removeItem(null, item)); } },
+      iconNode('pencil', 12)),
   ], {
     dataset: { itemId: item.id, groupId: '' },
     style: item.pos ? `grid-column:${item.pos.x + 1}; grid-row:${item.pos.y + 1};` : '',
@@ -308,33 +311,32 @@ function closeGroupOverlay() {
 /** Плитка сайта внутри подменю панели. */
 function overlayTile(item, group) {
   if (item.type === 'widget') return overlayWidgetTile(item, group);
-  return blockClickInEditMode(siteTile(item, [
-    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item, () => removeItem(group, item)); } }, '✎'),
-    el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } }, '⤴'),
-  ], { className: 'tile go-tile' }));
+  const tile = siteTile(item, [
+    el('button', { class: 'tool', title: 'Править', onClick: (e) => { e.preventDefault(); editSite(item, () => removeItem(group, item)); } },
+      iconNode('pencil', 12)),
+    el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } },
+      iconNode('ungroup', 12)),
+  ]);
+  return blockClickInEditMode(tile);
 }
 
 /** Виджет внутри подменю панели. */
-/** Шестерёнка настроек: острый SVG вместо текстовой «⚙» (эмодзи-рендеринг её «рвёт» на 11px). */
-function gearButton(onClick) {
-  const btn = el('button', { class: 'tool', title: 'Настройки виджета', onClick });
-  btn.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" fill-rule="evenodd" aria-hidden="true">' +
-    '<path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>';
-  return btn;
-}
-
 function overlayWidgetTile(item, group) {
   const tile = el('div', { class: 'tile go-tile go-tile-widget', dataset: { itemId: item.id } });
   const body = el('div', { class: 'widget-body' });
   tile.append(
     body,
     el('span', { class: 'tile-tools' },
-      gearButton(async (e) => {
-        e.preventDefault();
-        const next = await widgetOptions(item.kind, item.options);
-        if (next !== item.options) store.mutate(() => { item.options = next; });
-      }),
-      el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } }, '⤴'),
+      el('button', {
+        class: 'tool', title: 'Настройки виджета',
+        onClick: async (e) => {
+          e.preventDefault();
+          const next = await widgetOptions(item.kind, item.options);
+          if (next !== item.options) store.mutate(() => { item.options = next; });
+        },
+      }, iconNode('gear', 12)),
+      el('button', { class: 'tool danger', title: 'Убрать с панели (на сетку)', onClick: (e) => { e.preventDefault(); removeFromPanel(group, item); } },
+        iconNode('ungroup', 12)),
     ),
   );
   const stop = renderInto(body, item) || (() => {});
@@ -385,15 +387,20 @@ function renderOverlay() {
   );
   const actions = el('div', { class: 'go-actions' });
   actions.append(
-    el('button', { class: 'btn ghost', title: 'Добавить сайт или виджет', onClick: () => addToGroup(group) }, '＋ Добавить'),
-    el('button', { class: 'btn ghost', title: 'Название и цвет панели', onClick: () => editGroup(group) }, '⋮ Править'),
+    el('button', { class: 'btn ghost', title: 'Добавить сайт или виджет', onClick: () => addToGroup(group) },
+      iconNode('plus', 13), ' Добавить'),
+    el('button', { class: 'btn ghost', title: 'Название и цвет панели', onClick: () => editGroup(group) },
+      iconNode('dots', 13), ' Править'),
   );
   const lastMerge = group.merged?.[group.merged.length - 1];
   if (lastMerge) {
-    actions.append(el('button', { class: 'btn ghost', title: `Вытащить «${lastMerge.name}» из панели`, onClick: () => splitMerged(group) }, '⤴ Разделить'));
+    actions.append(el('button', { class: 'btn ghost', title: `Вытащить «${lastMerge.name}» из панели`, onClick: () => splitMerged(group) },
+      iconNode('ungroup', 13), ' Разделить'));
   }
-  actions.append(el('button', { class: 'btn ghost danger-text', title: 'Удалить панель', onClick: () => deleteGroup(group) }, '✕ Удалить'));
-  actions.append(el('button', { class: 'btn ghost', title: 'Закрыть (Esc)', onClick: closeGroupOverlay }, '✕'));
+  actions.append(el('button', { class: 'btn ghost danger-text', title: 'Удалить панель', onClick: () => deleteGroup(group) },
+    iconNode('trash', 13), ' Удалить'));
+  actions.append(el('button', { class: 'btn ghost', title: 'Закрыть (Esc)', onClick: closeGroupOverlay },
+    iconNode('close', 13)));
   head.append(actions);
   panel.append(head);
 
@@ -499,7 +506,7 @@ async function editGroup(group) {
       { name: 'accent', label: 'Цвет-метка', type: 'color', value: group.accent || '#7c5cff' },
     ],
     // удаление спрятано здесь: подальше от основных кнопок + своё подтверждение
-    extra: { label: '🗑 Удалить панель', onClick: () => deleteGroup(group) },
+    extra: { label: 'Удалить панель', icon: 'trash', onClick: () => deleteGroup(group) },
   });
   if (values) {
     store.mutate(() => { group.name = values.name.trim() || 'Без названия'; group.accent = values.accent; });
@@ -570,7 +577,7 @@ function render() {
           ui.panels.append(el('button', {
             class: 'add-cell', title: 'Создать панель-группу', onClick: addGroup,
             style,
-          }, el('span', {}, '＋ панель')));
+          }, iconNode('plus', 12), ' панель'));
         } else {
           ui.panels.append(el('div', {
             class: 'empty-slot', 'aria-hidden': 'true', style,
@@ -587,11 +594,30 @@ function render() {
 }
 
 async function syncBackground(bg) {
+  scheduleSlide(bg);
+  syncImageList(bg); // список в ящике настроек живёт сам по себе
   const signature = JSON.stringify(bg);
   if (signature === lastBgSignature) return;
   lastBgSignature = signature;
   document.body.dataset.bgSkipVignette = (bg.kind === 'preset' && (bg.preset === 'paper')) ? '1' : '0';
   await applyBackground(bg, document.body);
+  syncImageHighlight(bg);
+}
+
+/** Авто-смена слайд-шоу: случайная картинка (не текущая) каждые N минут. */
+function scheduleSlide(bg) {
+  clearInterval(slideTimer);
+  slideTimer = null;
+  if (bg.kind !== 'images' || !bg.auto || (bg.images || []).length < 2) return;
+  slideTimer = setInterval(() => {
+    store.mutate((s) => {
+      const b = s.settings.background;
+      if (b.images.length < 2) return;
+      let i = b.current | 0;
+      while (i === (b.current | 0)) i = Math.floor(Math.random() * b.images.length);
+      b.current = i;
+    });
+  }, Math.max(1, bg.everyMin || 10) * 60_000);
 }
 
 async function renderStatus() {
@@ -606,9 +632,11 @@ async function renderStatus() {
     ui.status.textContent = `${parts.join(' · ') || 'пусто'} · синхронизация: ${size} из 100 КБ (${pct}%)`;
     const sync = await store.syncAccount();
     const email = sync.email || '';
-    ui.syncChip.textContent = email
-      ? '☁ ' + email.split('@')[0]
-      : (sync.available ? '☁ синхр.' : '☁ offline');
+    ui.syncChip.textContent = '';
+    ui.syncChip.append(
+      iconNode('cloud', 12),
+      document.createTextNode(email ? ` ${email.split('@')[0]}` : (sync.available ? ' синхр.' : ' offline')),
+    );
     ui.syncChip.classList.toggle('warn', !sync.available);
     ui.syncChip.title = sync.available
       ? (email ? `Конфиг синхронизируется через аккаунт ${email}` : 'Вход в Chrome выполнен — конфиг синхронизируется через ваш аккаунт')
@@ -660,7 +688,7 @@ function wireGrid() {
     }
 
     const file = [...(e.dataTransfer.files || [])].find((f) => f.type.startsWith('image/'));
-    if (file) { e.preventDefault(); await setLocalBackground(file); return; }
+    if (file) { e.preventDefault(); await addBackgroundFile(file); return; }
 
     const url = urlFromTransfer(e);
     if (url && isValidUrl(url)) {
@@ -712,6 +740,7 @@ function wireGlobal() {
 /* --------------------------------------------------------------- boot */
 
 export async function boot() {
+  hydrateStaticIcons(); // data-icon в статической разметке (topbar, кнопки)
   await store.init();
   bindPanels(() => ui.panels);
   applyTheme();
