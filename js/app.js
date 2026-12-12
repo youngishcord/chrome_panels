@@ -17,7 +17,7 @@
 import * as store from './store.js';
 import {
   bindPanels, COLS, ROWS, GAP, CELL_H, pitchX, cellFromPoint,
-  firstFreePos, occupantAt, dropOnGrid,
+  firstFreePos, occupantAt, dropOnGrid, placeAt,
 } from './grid.js';
 import { applyBackground } from './background.js';
 import { siteTile, logoNode, urlFromTransfer, createSiteFromUrl } from './tiles.js';
@@ -52,10 +52,11 @@ let lastBgSignature = null;     // не перенаваживать фон бе
 let slideTimer = null;          // таймер автосмены слайд-шоу
 let dragging = null; // { kind: 'item' | 'group', ... } — кто сейчас тащится (.getData в dragover недоступен)
 
-// Долгое наведение панели на другую панель — автослияние через STACK_HOLD_MS
+// Удержание плитки/панели друг на друге STACK_HOLD_MS «взводит» слияние,
+// которое подтверждается отпусканием; быстрое перетаскивание — обычный переезд.
 const STACK_HOLD_MS = 800;
-let hoverStack = null; // { timer, sourceId, targetId }
-let hoverTiles = null; // { timer, sourceId, targetId } — плитка на плитку
+let hoverStack = null; // { sourceId, targetId, armed, timer } — панель на панели
+let hoverTiles = null; // { sourceId, targetId, armed, timer } — плитка на плитке
 function clearHoverStack() {
   if (hoverStack) { clearTimeout(hoverStack.timer); hoverStack = null; }
 }
@@ -70,7 +71,7 @@ function clearHoverTiles() {
 //   __sm.stackGroups(idA, idB)     — проверить слияние панелей напрямую
 //   __sm.groupTiles(idA, idB)      — проверить слияние плиток в панель
 //   __sm.splitMerged(groupObj)     — проверить разделение
-//   __sm.dragging / __sm.hoverStack / __sm.state()
+//   __sm.dragging / __sm.hoverStack / __sm.hoverTiles / __sm.state()
 window.__sm = {
   store,
   stackGroups,
@@ -149,15 +150,28 @@ function siteCell(item) {
     cell.classList.remove('dragging');
   });
 
-  // плитка на плитку — долгое наведение объединяет их в новую панель
+  // плитка на плитку — удержание STACK_HOLD_MS взводит слияние, подтверждение — отпускание
   cell.addEventListener('dragover', (e) => {
     if (dragging?.kind !== 'item' || dragging.itemId === item.id) return;
     if (![...e.dataTransfer.types].includes(DND_TYPE)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
-    cell.classList.add('drop-stack');
-    armTileStack(dragging.itemId, item.id);
+    if (hoverTiles && hoverTiles.sourceId === dragging.itemId && hoverTiles.targetId === item.id) {
+      cell.classList.toggle('drop-stack', hoverTiles.armed);
+      return;
+    }
+    clearHoverTiles();
+    hoverTiles = {
+      sourceId: dragging.itemId,
+      targetId: item.id,
+      armed: false,
+      timer: setTimeout(() => {
+        if (!hoverTiles) return;
+        hoverTiles.armed = true;
+        cell.classList.add('drop-stack');
+      }, STACK_HOLD_MS),
+    };
   });
   cell.addEventListener('dragleave', (e) => {
     cell.classList.remove('drop-stack');
@@ -166,32 +180,12 @@ function siteCell(item) {
   return cell;
 }
 
-/** Завести/обновить таймер автослияния плиток (не перезапускать при мелком дрейфе курсора). */
-function armTileStack(sourceId, targetId) {
-  if (hoverTiles && hoverTiles.sourceId === sourceId && hoverTiles.targetId === targetId) return;
-  clearHoverTiles();
-  dbg('tile-stack: таймер заведён', STACK_HOLD_MS, 'мс', sourceId, '->', targetId);
-  hoverTiles = {
-    sourceId,
-    targetId,
-    timer: setTimeout(() => {
-      hoverTiles = null;
-      dbg('tile-stack: таймер сработал');
-      if (dragging?.kind === 'item') {
-        const { itemId } = dragging;
-        dragging = null;
-        groupTilesById(itemId, targetId);
-      }
-    }, STACK_HOLD_MS),
-  };
-}
-
 /* ------------------------------------------------------- ячейка группы */
 
 /**
  * Панель-группа на главной матрице — компактная карточка (одна ячейка).
  * Клик открывает подменю (группу как «папку» с сеткой её элементов).
- * Перетаскивание двигает панель; долгое наведение на другую панель — слияние.
+ * Перетаскивание двигает панель; удержание на другой панели + отпускание — слияние.
  */
 function groupCell(group) {
   const card = el('div', {
@@ -228,7 +222,7 @@ function groupCell(group) {
   card.addEventListener('dragend', () => { dragging = null; clearHoverStack(); card.classList.remove('dragging'); });
   card.addEventListener('click', () => openGroupOverlay(group.id));
 
-  // дроп на карточку: плитка/ссылка -> в панель; панель -> слияние (долгое наведение или отпускание)
+  // дроп на карточку: плитка/ссылка -> в панель; панель -> слияние (после удержания + отпускание)
   card.addEventListener('dragover', (e) => {
     const types = [...e.dataTransfer.types];
     if (!types.includes(DND_TYPE) && !types.includes('text/uri-list')) return;
@@ -237,27 +231,20 @@ function groupCell(group) {
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
     ui.panels.querySelectorAll('.cell-hint').forEach((n) => n.remove());
-    card.classList.toggle('drop-stack', stack);
     card.classList.toggle('drop-before', !stack);
     if (stack) {
-      // долгое наведение панели на панель — автослияние через STACK_HOLD_MS
-      if (!hoverStack || hoverStack.sourceId !== dragging.groupId || hoverStack.targetId !== group.id) {
+      if (hoverStack && hoverStack.sourceId === dragging.groupId && hoverStack.targetId === group.id) {
+        card.classList.toggle('drop-stack', hoverStack.armed);
+      } else {
         clearHoverStack();
-        dbg('hover-stack: таймер заведён', STACK_HOLD_MS, 'мс', dragging.groupId, '->', group.id);
         hoverStack = {
           sourceId: dragging.groupId,
           targetId: group.id,
+          armed: false,
           timer: setTimeout(() => {
-            hoverStack = null;
-            dbg('hover-stack: таймер сработал');
-            if (dragging?.kind === 'group') {
-              const { groupId } = dragging;
-              dragging = null;
-              dbg('hover-stack: слияние', groupId, '->', group.id);
-              stackGroups(groupId, group.id);
-            } else {
-              dbg('hover-stack: отменено, dragging не панель:', dragging);
-            }
+            if (!hoverStack) return;
+            hoverStack.armed = true;
+            card.classList.add('drop-stack');
           }, STACK_HOLD_MS),
         };
       }
@@ -275,6 +262,11 @@ function groupCell(group) {
     e.preventDefault();
     e.stopPropagation();
     card.classList.remove('drop-before', 'drop-stack');
+    // слияние только если слияние «взведено» удержанием и отпускаем на этой же карточке
+    const armedStack = Boolean(hoverStack?.armed)
+      && dragging?.kind === 'group'
+      && hoverStack.sourceId === dragging.groupId
+      && hoverStack.targetId === group.id;
     dragging = null;
     clearHoverStack();
     clearHoverTiles();
@@ -282,7 +274,12 @@ function groupCell(group) {
     if (internal) {
       const payload = JSON.parse(internal);
       if (payload.kind === 'item') moveItem(payload, group, group.items.length);
-      else if (payload.kind === 'group') stackGroups(payload.groupId, group.id);
+      else if (payload.kind === 'group' && armedStack) stackGroups(payload.groupId, group.id);
+      else if (payload.kind === 'group') {
+        // быстрое перетаскивание — переезд/свап местами, без слияния
+        const g = store.getState().groups.find((x) => x.id === payload.groupId);
+        if (g && group.pos) placeAt(g, { ...group.pos });
+      }
       return;
     }
     const url = urlFromTransfer(e);
@@ -676,14 +673,20 @@ function wireGrid() {
 
   ui.panels.addEventListener('drop', async (e) => {
     hideHint();
-    clearHoverTiles(); // быстрый дроп без удержания — отменяем автослияние плиток
+    const stackTarget = hoverTiles?.armed ? hoverTiles.targetId : null; // отпустили после удержания на плитке — объединяем
+    clearHoverTiles();
     if (e.target.closest('.group-cell')) return;
     const internal = e.dataTransfer.getData(DND_TYPE);
 
     if (internal) {
       e.preventDefault();
       dragging = null;
-      dropOnGrid(JSON.parse(internal), cellFromPoint(e));
+      const payload = JSON.parse(internal);
+      if (payload.kind === 'item' && stackTarget && stackTarget !== payload.itemId) {
+        groupTilesById(payload.itemId, stackTarget);
+        return;
+      }
+      dropOnGrid(payload, cellFromPoint(e));
       return;
     }
 

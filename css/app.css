@@ -159,7 +159,7 @@ body[data-bg='preset'][data-bg-skip-vignette='1'] #bg-layer::after { display: no
 }
 .tile:hover { transform: translateY(-3px); box-shadow: var(--shadow-dial-hover); }
 .tile.dragging { opacity: 0.35; }
-/* плитка на плитку — подсказка «объединим в панель» */
+/* плитка на плитку — подсказка «отпустите, чтобы объединить» */
 .tile.drop-stack {
   outline: 3px solid rgba(255, 255, 255, 0.95);
   outline-offset: 2px;
@@ -167,7 +167,7 @@ body[data-bg='preset'][data-bg-skip-vignette='1'] #bg-layer::after { display: no
   z-index: 5;
 }
 .tile.drop-stack::after {
-  content: '↳ объединить в панель';
+  content: '↳ отпустите — объединить';
   position: absolute;
   left: 50%;
   bottom: -25px;
@@ -286,7 +286,7 @@ body[data-titles='off'] .tile { padding: 10px; }
 .group-cell:hover { box-shadow: var(--shadow-dial-hover); }
 .group-cell.dragging { opacity: 0.4; }
 .group-cell.drop-before { outline: 2px dashed #fff; outline-offset: 2px; }
-/* панель на панель — подсказка «объединим» */
+/* панель на панель — подсказка «отпустите, чтобы объединить» */
 .group-cell.drop-stack {
   outline: 3px solid rgba(255, 255, 255, 0.95);
   outline-offset: 3px;
@@ -295,7 +295,7 @@ body[data-titles='off'] .tile { padding: 10px; }
   z-index: 5;
 }
 .group-cell.drop-stack::after {
-  content: '↳ объединить панели';
+  content: '↳ отпустите — объединить';
   position: absolute;
   left: 50%;
   bottom: -25px;
