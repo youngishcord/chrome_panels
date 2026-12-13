@@ -13,11 +13,10 @@ import * as store from './store.js';
 
 export const FLAGS_KEY = 'sm:flags'; // должно совпадать со sw.js
 
-/** Публикует флаг singleTab для worker'а (local — мгновенно, sync — резерв). */
+/** Публикует флаг singleTab для worker'а (local — мгновенно и достаточно). */
 export function publishFlags() {
   const flags = { singleTab: Boolean(store.getState().settings.singleTab) };
   try { chrome.storage.local.set({ [FLAGS_KEY]: flags }); } catch { /* не критично */ }
-  try { chrome.storage.sync.set({ [FLAGS_KEY]: flags }); } catch { /* не критично */ }
 }
 
 /**

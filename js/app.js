@@ -3,7 +3,7 @@
  *
  * Единая плоская сетка ячеек: белые плитки сайтов + полупрозрачные
  * glass-карточки групп с мини-чипами. Модель данных: state.sites (плитки
- * вне групп) и state.groups (панели). Всё в chrome.storage.sync — без сервера.
+ * вне групп) и state.groups (панели). Синк — через Google Drive (appDataFolder), без своего сервера.
  *
  * Код разнесён по зонам ответственности, чтобы правки одной не задевали другие:
  *   grid.js      — геометрия матрицы и расстановка ячеек
@@ -619,25 +619,28 @@ function scheduleSlide(bg) {
 
 async function renderStatus() {
   try {
-    const { inUse, quota } = await store.usage();
-    const pct = Math.round((inUse / quota) * 100);
+    const { bytes } = await store.usage();
     const { groups, sites } = store.getState();
-    const size = inUse < 10240 ? (inUse / 1024).toFixed(1) + ' КБ' : Math.round(inUse / 1024) + ' КБ';
+    const size = bytes < 10240 ? (bytes / 1024).toFixed(1) + ' КБ' : Math.round(bytes / 1024) + ' КБ';
     const parts = [];
     if (sites.length) parts.push(`${sites.length} ${plural(sites.length, 'сайт', 'сайта', 'сайтов')}`);
     if (groups.length) parts.push(`${groups.length} ${plural(groups.length, 'панель', 'панели', 'панелей')}`);
-    ui.status.textContent = `${parts.join(' · ') || 'пусто'} · синхронизация: ${size} из 100 КБ (${pct}%)`;
+    ui.status.textContent = `${parts.join(' · ') || 'пусто'} · конфиг: ${size}`;
     const sync = await store.syncAccount();
     const email = sync.email || '';
     ui.syncChip.textContent = '';
     ui.syncChip.append(
       iconNode('cloud', 12),
-      document.createTextNode(email ? ` ${email.split('@')[0]}` : (sync.available ? ' синхр.' : ' offline')),
+      document.createTextNode(email && sync.available
+        ? ` ${email.split('@')[0]}`
+        : (sync.available ? ' синхр.' : sync.configured ? 'войти' : 'нет синка')),
     );
     ui.syncChip.classList.toggle('warn', !sync.available);
     ui.syncChip.title = sync.available
-      ? (email ? `Конфиг синхронизируется через аккаунт ${email}` : 'Вход в Chrome выполнен — конфиг синхронизируется через ваш аккаунт')
-      : 'Войдите в Chrome под аккаунтом Google — конфиг начнёт синхронизироваться';
+      ? (email ? `Конфиг синхронизируется через Google Drive аккаунта ${email}` : 'Вход выполнен — конфиг синхронизируется через Google Drive')
+      : sync.configured
+        ? 'Нажмите, чтобы войти в Google-аккаунт — конфиг начнёт синхронизироваться через Google Drive'
+        : 'Синхронизация не настроена: впишите client_id OAuth-клиента в manifest.json (поле oauth2)';
   } catch { /* не критично */ }
 }
 
@@ -711,6 +714,12 @@ function wireGrid() {
 
 function wireGlobal() {
   ui.editBtn.addEventListener('click', () => setEditMode(!editMode));
+  // чип синхронизации: клик по «войти» — интерактивный вход в Google
+  ui.syncChip.addEventListener('click', async () => {
+    if (!ui.syncChip.classList.contains('warn')) return; // синк уже работает
+    await store.signIn();
+    renderStatus();
+  });
   ui.settingsBtn.addEventListener('click', () => {
     refreshControls();
     ui.drawer.classList.add('open');

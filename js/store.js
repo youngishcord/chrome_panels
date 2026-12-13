@@ -1,60 +1,54 @@
 /**
  * Хранилище конфига Start Menu.
  *
- * Весь state сериализуется в JSON и раскладывается по ключам chrome.storage.sync,
- * потому что у sync-хранилища жесткие лимиты:
- *   - ~100 КБ на всё расширение (QUOTA_BYTES)
- *   - 8 КБ на один элемент (QUOTA_BYTES_PER_ITEM)
- *   - ~1800 записей в час
+ * Синхронизация через Google Drive (appDataFolder) — работает без публикации
+ * в Chrome Web Store. Конфиг лежит одним JSON-файлом 'start-menu.json' в
+ * скрытой папке Drive, доступной только этому расширению (не видна пользователю,
+ * не занимает место в его Диске).
  *
- * Поэтому JSON режется на куски <= MAX_ITEM_BYTES и пишется одним set().
- * Мeta-ключ хранит номер ревизии и хэш: это позволяет отличить чужие изменения
- * от собственных (onChanged срабатывает и на наши же записи) и разрешать
- * конфликты по принципу last-write-wins.
+ * Схема:
+ *   - локальный кэш: chrome.storage.local['sm:config'] — всегда актуальный
+ *     конфиг, страница работает даже офлайн;
+ *   - Drive: { schema, meta: { rev, updatedAt, writer, hash }, state } —
+ *     версия для синхронизации между устройствами;
+ *   - конфликты: last-write-wins по meta.updatedAt (как было на storage.sync);
+ *   - авторизация: chrome.identity + oauth2 в манифесте (свой OAuth-клиент,
+ *     тип «Расширение Chrome», ID приложения = стабильный ID расширения).
+ *
+ * Лимитов 100 КБ больше нет: чанки и MAX_ITEMS убраны, файл один.
  */
 
-const META_KEY = 'sm:meta';
-const CHUNK_PREFIX = 'sm:c';
-const SCHEMA = 1;
-const MAX_ITEM_BYTES = 7000; // 8192 с запасом на служебные байты
+const CONFIG_KEY = 'sm:config'; // локальный кэш конфига
+const DRIVE_FILE_NAME = 'start-menu.json';
+const DRIVE_FILE_ID_KEY = 'sm:drive-file-id';
+const DRIVE_ETAG_KEY = 'sm:drive-etag';
+const DRIVE_API = 'https://www.googleapis.com/drive/v3';
+const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const POLL_INTERVAL_MS = 2 * 60_000; // опрос удалённой версии
+const CLIENT_ID_PLACEHOLDER = 'REPLACE_ME.apps.googleusercontent.com';
 const SAVE_DEBOUNCE = 600;
 
 const encoder = new TextEncoder();
 const byteLength = (str) => encoder.encode(str).length;
 
 let state = null;
-let meta = null; // последний записанный/прочитанный meta
-let localHash = null; // хэш последнего записанного JSON
 let deviceId = null;
+let remoteStamp = 0; // updatedAt последней увиденной удалённой версии (в т.ч. нашей)
+let lastPushedHash = null; // хэш последней отправленной версии — для подавления эха
 let saveTimer = null;
 let writeChain = Promise.resolve();
+let pollTimer = null;
+let pollInFlight = false;
+let syncAvailable = null; // кэш доступности синка между опросами
+let syncWarned = false; // не спамить тостами об ошибках
 const listeners = new Set();
 const errorListeners = new Set();
 
-/* ------------------------------------------------------------------ utils */
+/* ------------------------------------------------------------ utils */
 
 async function sha256(str) {
   const buf = await crypto.subtle.digest('SHA-256', encoder.encode(str));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** Разбивает строку на куски, каждый не длиннее maxBytes в UTF-8, не разрывая суррогатные пары. */
-function splitToChunks(str, maxBytes) {
-  const chunks = [];
-  let current = '';
-  let size = 0;
-  for (const symbol of str) { // итератор строки идет по code point'ам
-    const len = byteLength(symbol);
-    if (size + len > maxBytes && current) {
-      chunks.push(current);
-      current = '';
-      size = 0;
-    }
-    current += symbol;
-    size += len;
-  }
-  if (current) chunks.push(current);
-  return chunks;
 }
 
 async function deviceIdOrNull() {
@@ -185,78 +179,285 @@ function fixPos(pos) {
   return { x: pos.x, y: pos.y };
 }
 
-/* ------------------------------------------------------------- (de)hydrate */
+/* ------------------------------------------------------- auth (identity) */
 
-async function serializeState() {
-  const json = JSON.stringify(state);
-  return { json, hash: await sha256(json), chunks: splitToChunks(json, MAX_ITEM_BYTES) };
-}
-
-async function readStateFromStorage() {
-  const all = await chrome.storage.sync.get(null);
-  const m = all[META_KEY];
-  if (!m || !m.chunks) return { fresh: true };
-  let json = '';
-  for (let i = 0; i < m.chunks; i++) {
-    const part = all[CHUNK_PREFIX + i];
-    if (typeof part === 'string') json += part;
-  }
+function oauthConfigured() {
   try {
-    return { state: normalize(JSON.parse(json)), meta: m, hash: m.hash };
-  } catch (err) {
-    console.error('[start-menu] не удалось распарсить конфиг из storage', err);
-    return { fresh: true };
+    const m = chrome.runtime.getManifest();
+    const id = m.oauth2?.client_id;
+    return Boolean(id) && id !== CLIENT_ID_PLACEHOLDER;
+  } catch {
+    return false;
   }
 }
 
-/* ----------------------------------------------------------------- writes */
+async function driveToken(interactive) {
+  return new Promise((resolve, reject) => {
+    try {
+      chrome.identity.getAuthToken({ interactive }, (token) => {
+        if (chrome.runtime.lastError || !token) {
+          reject(new Error(chrome.runtime.lastError?.message || 'нет токена'));
+        } else {
+          resolve(token);
+        }
+      });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
 
-async function writeNow() {
-  const { json, hash, chunks } = await serializeState();
-  if (hash === localHash) return;
-  if (chunks.length > 512) { // MAX_ITEMS
-    emitError('Слишком много групп: конфигурация превышает лимит элементов синхронизации.');
-    return;
+async function driveFetch(url, opts = {}, interactive = false) {
+  const token = await driveToken(interactive);
+  const res = await fetch(url, {
+    ...opts,
+    headers: { ...(opts.headers || {}), Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) {
+    // протухший токен — сбросить кэш и один раз пройти интерактивно
+    await new Promise((resolve) => {
+      try { chrome.identity.removeCachedAuthToken({ token }, () => resolve()); }
+      catch { resolve(); }
+    });
+    throw new Error('auth-expired');
   }
-  const nextMeta = {
+  return res;
+}
+
+/* --------------------------------------------------------- Drive backend */
+
+async function findDriveFile() {
+  const cached = await chrome.storage.local.get(DRIVE_FILE_ID_KEY);
+  if (cached[DRIVE_FILE_ID_KEY]) return cached[DRIVE_FILE_ID_KEY];
+  const q = encodeURIComponent(`name = '${DRIVE_FILE_NAME}' and trashed = false`);
+  const res = await driveFetch(`${DRIVE_API}/files?spaces=appDataFolder&q=${q}&fields=files(id)&pageSize=1`);
+  if (!res.ok) throw new Error(`Drive list: HTTP ${res.status}`);
+  const { files = [] } = await res.json();
+  const id = files[0]?.id || null;
+  if (id) await chrome.storage.local.set({ [DRIVE_FILE_ID_KEY]: id });
+  return id;
+}
+
+async function createDriveFile(json) {
+  const meta = { name: DRIVE_FILE_NAME, parents: [{ id: 'appDataFolder' }] };
+  const res = await driveFetch(`${DRIVE_API}/files?fields=id`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(meta),
+  }, true);
+  if (!res.ok) throw new Error(`Drive create: HTTP ${res.status}`);
+  const { id } = await res.json();
+  await chrome.storage.local.set({ [DRIVE_FILE_ID_KEY]: id });
+  return id;
+}
+
+async function pushDriveFile(fileId, json) {
+  const url = `${DRIVE_UPLOAD}/files/${fileId}?uploadType=media`;
+  const res = await driveFetch(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: json,
+  }, true);
+  if (!res.ok) throw new Error(`Drive push: HTTP ${res.status}`);
+  const etag = res.headers.get('etag');
+  if (etag) await chrome.storage.local.set({ [DRIVE_ETAG_KEY]: etag });
+}
+
+/**
+ * Забрать удалённую версию. Возвращает { meta, state } | null (нет файла)
+ * | 'not-modified' (304 по etag — экономим трафик).
+ */
+async function pullDriveFile(fileId) {
+  const cached = await chrome.storage.local.get(DRIVE_ETAG_KEY);
+  const headers = {};
+  if (cached[DRIVE_ETAG_KEY]) headers['If-None-Match'] = cached[DRIVE_ETAG_KEY];
+  const res = await driveFetch(`${DRIVE_API}/files/${fileId}?alt=media`, { headers });
+  if (res.status === 304) return 'not-modified';
+  if (!res.ok) throw new Error(`Drive pull: HTTP ${res.status}`);
+  const doc = await res.json();
+  const etag = res.headers.get('etag');
+  if (etag) await chrome.storage.local.set({ [DRIVE_ETAG_KEY]: etag });
+  return { meta: doc?.meta || {}, state: doc?.state };
+}
+
+/* ------------------------------------------------------ local cache I/O */
+
+async function saveLocalCache(meta) {
+  const json = JSON.stringify(state);
+  await chrome.storage.local.set({
+    [CONFIG_KEY]: { json, hash: meta.hash, updatedAt: meta.updatedAt, writer: meta.writer, rev: meta.rev },
+  });
+}
+
+async function loadLocalCache() {
+  const stored = await chrome.storage.local.get(CONFIG_KEY);
+  const c = stored[CONFIG_KEY];
+  if (!c || typeof c.json !== 'string') return null;
+  try {
+    return { state: normalize(JSON.parse(c.json)), meta: c, hash: c.hash };
+  } catch (err) {
+    console.error('[start-menu] повреждён локальный кэш конфига', err);
+    return null;
+  }
+}
+
+/* --------------------------------------------------------------- writes */
+
+function buildMeta() {
+  return {
     schema: SCHEMA,
-    rev: (meta?.rev || 0) + 1,
-    chunks: chunks.length,
-    hash,
+    rev: (remoteStampMeta?.rev || 0) + 1,
     updatedAt: Date.now(),
     writer: deviceId,
   };
-  const payload = {};
-  chunks.forEach((chunk, i) => { payload[CHUNK_PREFIX + i] = chunk; });
-  payload[META_KEY] = nextMeta;
+}
 
+let remoteStampMeta = null; // meta последней известной удалённой версии
+
+async function writeNow() {
+  const json = JSON.stringify(state);
+  const hash = await sha256(json);
+  if (hash === lastPushedHash) return; // ничего не изменилось
+
+  const nextMeta = buildMeta();
+  nextMeta.hash = hash;
+  remoteStamp = Math.max(remoteStamp, nextMeta.updatedAt);
+  remoteStampMeta = nextMeta;
+
+  // 1) локальный кэш — всегда, даже без синка
+  await saveLocalCache(nextMeta);
+  lastPushedHash = hash;
+
+  // 2) Drive — best effort
+  if (!oauthConfigured()) return;
+  if (!syncAvailable) { syncAvailable = await tryEnableSync(); if (!syncAvailable) return; }
   try {
-    await chrome.storage.sync.set(payload);
-    // удаляем «хвосты», если конфиг стал короче
-    const stale = [];
-    for (let i = chunks.length; i < (meta?.chunks || 0); i++) stale.push(CHUNK_PREFIX + i);
-    if (stale.length) await chrome.storage.sync.remove(stale);
-    meta = nextMeta;
-    localHash = hash;
+    let fileId = await findDriveFile();
+    if (!fileId) fileId = await createDriveFile(json);
+    await pushDriveFile(fileId, json);
+    syncWarned = false;
   } catch (err) {
-    const msg = String(err?.message || err);
-    if (/QUOTA|BYTES_PER_ITEM/i.test(msg)) {
-      emitError('Синхронизация переполнена (~100 КБ). Удалите часть групп или экспортируйте конфиг в файл.');
-    } else {
-      emitError('Не удалось сохранить конфиг: ' + msg);
-    }
+    handleSyncError(err);
   }
 }
 
 function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    // записи ставим в очередь, чтобы не перемешивать части конфига
+    // записи ставим в очередь, чтобы не перемешивать версии конфига
     writeChain = writeChain.then(writeNow).catch((err) => console.error('[start-menu] save', err));
   }, SAVE_DEBOUNCE);
 }
 
-/* ----------------------------------------------------------------- events */
+/* ---------------------------------------------------------- sync polling */
+
+function handleSyncError(err) {
+  const msg = String(err?.message || err);
+  if (syncWarned) return;
+  syncWarned = true;
+  if (/HTTP 40[13]/.test(msg) || /auth/.test(msg)) {
+    emitError('Синхронизация: нужна повторная авторизация Google — нажмите на чип синхронизации.');
+  } else {
+    emitError('Синхронизация недоступна: ' + msg);
+  }
+}
+
+/** Попробовать включить синк: silent-токен + начальная сверка с Drive. */
+async function tryEnableSync() {
+  if (!oauthConfigured()) { syncAvailable = false; return false; }
+  try {
+    await driveToken(false); // silent — без окна входа
+  } catch {
+    syncAvailable = false;
+    return false;
+  }
+  syncAvailable = true;
+  try {
+    await bootstrapSync();
+  } catch (err) {
+    handleSyncError(err);
+  }
+  return true;
+}
+
+/**
+ * Начальная сверка: что новее — локальный кэш или Drive. Новее побеждает;
+ * при ничьей/пустом Drive отправляем локальную версию.
+ */
+async function bootstrapSync() {
+  let fileId = await findDriveFile();
+  if (!fileId) {
+    const json = JSON.stringify(state);
+    fileId = await createDriveFile(json);
+    await pushDriveFile(fileId, json);
+    return;
+  }
+  const remote = await pullDriveFile(fileId);
+  if (remote === 'not-modified') {
+    remoteStamp = Date.now();
+    remoteStampMeta = meta;
+    return;
+  }
+  const remoteMeta = remote?.meta || {};
+  const remoteStampVal = remoteMeta.updatedAt || 0;
+  if (remote.state && remoteStampVal > remoteStamp) {
+    // удалённая версия новее — принимаем её
+    state = normalize(remote.state);
+    remoteStamp = remoteStampVal;
+    remoteStampMeta = remoteMeta;
+    lastPushedHash = null;
+    await saveLocalCache(remoteMeta);
+    notify();
+  } else {
+    // наша версия новее (или Drive пуст) — отправляем
+    const json = JSON.stringify(state);
+    const hash = await sha256(json);
+    await pushDriveFile(fileId, json);
+    lastPushedHash = hash;
+  }
+}
+
+async function pollOnce() {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try {
+    if (!syncAvailable) {
+      await tryEnableSync();
+      return;
+    }
+    const fileId = await findDriveFile();
+    if (!fileId) return;
+    const remote = await pullDriveFile(fileId);
+    if (remote === 'not-modified') return;
+    const remoteMeta = remote?.meta || {};
+    const remoteStampVal = remoteMeta.updatedAt || 0;
+    // last-write-wins: берём удалённую, если она новее последней увиденной версии
+    if (remote.state && remoteStampVal > remoteStamp) {
+      state = normalize(remote.state);
+      remoteStamp = remoteStampVal;
+      remoteStampMeta = remoteMeta;
+      lastPushedHash = null;
+      await saveLocalCache(remoteMeta);
+      notify();
+    }
+    syncWarned = false;
+  } catch (err) {
+    handleSyncError(err);
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+function startPolling() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(pollOnce, POLL_INTERVAL_MS);
+  // свежие данные при возврате на вкладку
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pollOnce();
+  });
+}
+
+/* --------------------------------------------------------------- events */
 
 function emitError(message) {
   console.warn('[start-menu]', message);
@@ -279,44 +480,25 @@ export function subscribe(cb) {
   return () => listeners.delete(cb);
 }
 
-function onStorageChanged(changes) {
-  const changedMeta = changes[META_KEY];
-  // наше собственное эхо — игнорируем
-  if (changedMeta && changedMeta.newValue && changedMeta.newValue.hash === localHash) return;
-  const touched = Object.keys(changes).some(
-    (k) => k === META_KEY || k.startsWith(CHUNK_PREFIX)
-  );
-  if (!touched) return;
-
-  (async () => {
-    const remote = await readStateFromStorage();
-    if (remote.fresh || !remote.state) return;
-    // last-write-wins: берем удаленную версию, если она новее нашей
-    if ((remote.meta.updatedAt || 0) >= (meta?.updatedAt || 0)) {
-      state = remote.state;
-      meta = remote.meta;
-      localHash = remote.hash;
-      notify();
-    }
-  })();
-}
-
-/* ------------------------------------------------------------------- API */
+/* ------------------------------------------------------------------ API */
 
 export async function init() {
   deviceId = await deviceIdOrNull();
-  const loaded = await readStateFromStorage();
-  if (loaded.fresh) {
-    state = defaultState();
-    meta = null;
-    localHash = null;
-    await writeNow(); // первое сохранение, чтобы другие устройства увидели конфиг
+  const cached = await loadLocalCache();
+  if (cached) {
+    state = cached.state;
+    remoteStamp = cached.meta?.updatedAt || 0;
+    remoteStampMeta = cached.meta || null;
+    lastPushedHash = cached.hash || null;
   } else {
-    state = loaded.state;
-    meta = loaded.meta;
-    localHash = loaded.hash;
+    state = defaultState();
+    remoteStamp = 0;
+    remoteStampMeta = null;
+    lastPushedHash = null;
   }
-  chrome.storage.sync.onChanged.addListener(onStorageChanged);
+  startPolling();
+  // синк включаем в фоне, чтобы init() не блокировал отрисовку
+  tryEnableSync().catch((err) => console.warn('[start-menu] sync init', err));
   return state;
 }
 
@@ -336,35 +518,63 @@ export function mutate(fn) {
 /** Полная замена state (импорт конфига). */
 export async function replaceAll(next) {
   state = normalize(next);
+  remoteStamp = 0; // импорт всегда «свежее» — выталким на другие устройства
+  remoteStampMeta = null;
+  lastPushedHash = null;
   notify();
   await writeNow();
 }
 
+/** Размер конфига в байтах (лимитов больше нет — просто для статуса). */
 export async function usage() {
-  const inUse = await chrome.storage.sync.getBytesInUse(null);
-  return { inUse, quota: 102400 };
+  return { bytes: byteLength(JSON.stringify(state)) };
 }
 
 /**
- * Статус синхронизации: { email, available }.
- * email может быть пустым — Chrome не отдаёт адрес без OAuth2 client ID
- * расширения; тогда доступность синхронизации определяется по рабочему
- * chrome.storage.sync (без входа в аккаунт запрос к sync падает с ошибкой).
+ * Статус синхронизации: { email, available, configured }.
+ * available — есть ли активный Google-токен (синк реально работает);
+ * configured — заполнен ли client_id в манифесте (иначе синк не включить).
  */
 export async function syncAccount() {
+  const configured = oauthConfigured();
   let email = '';
+  let available = false;
   try {
     const info = await new Promise((resolve) => {
       try { chrome.identity.getProfileUserInfo({}, resolve); } catch { resolve(null); }
     });
     email = info?.email || '';
   } catch { /* identity недоступен */ }
-  let available = Boolean(email);
-  if (!available) {
+  if (configured) {
     try {
-      await chrome.storage.sync.get(null);
+      await driveToken(false);
       available = true;
     } catch { available = false; }
   }
-  return { email, available };
+  return { email, available, configured };
+}
+
+/**
+ * Интерактивный вход в Google (по клику на чипе синхронизации).
+ * После успеха — начальная сверка с Drive.
+ */
+export async function signIn() {
+  if (!oauthConfigured()) {
+    emitError('Синхронизация не настроена: впишите client_id OAuth-клиента в manifest.json (поле oauth2).');
+    return false;
+  }
+  try {
+    await driveToken(true);
+  } catch (err) {
+    emitError('Не удалось войти в Google: ' + (err.message || err));
+    return false;
+  }
+  syncAvailable = true;
+  syncWarned = false;
+  try {
+    await bootstrapSync();
+  } catch (err) {
+    handleSyncError(err);
+  }
+  return true;
 }

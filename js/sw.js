@@ -91,9 +91,9 @@ async function listStartTabs() {
   return all.filter(isStartTab);
 }
 
-/* Флаг публикует страница (publishFlags в js/singletab.js) в local (мгновенно)
- * и sync (резерв). Кэш обновляется через storage.onChanged сразу при переключении
- * настройки; TTL — страховка от перезапуска worker'а между записями. */
+/* Флаг публикует страница (publishFlags в js/singletab.js) в local (мгновенно).
+ * Кэш обновляется через storage.onChanged сразу при переключении настройки;
+ * TTL — страховка от перезапуска worker'а между записями. */
 let flagCache = null;
 let flagCacheAt = 0;
 const FLAG_CACHE_TTL_MS = 2000;
@@ -101,9 +101,7 @@ const FLAG_CACHE_TTL_MS = 2000;
 async function readSingleTabFlag() {
   try {
     const local = await chrome.storage.local.get(FLAGS_KEY);
-    if (local[FLAGS_KEY] !== undefined) return Boolean(local[FLAGS_KEY].singleTab);
-    const sync = await chrome.storage.sync.get(FLAGS_KEY);
-    return Boolean(sync[FLAGS_KEY]?.singleTab);
+    return Boolean(local[FLAGS_KEY]?.singleTab);
   } catch {
     return false;
   }

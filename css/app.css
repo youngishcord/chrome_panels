@@ -83,6 +83,7 @@ body[data-bg='preset'][data-bg-skip-vignette='1'] #bg-layer::after { display: no
   backdrop-filter: blur(8px);
 }
 .chip.warn { color: #ffd7a8; }
+#sync-chip.warn { cursor: pointer; }
 
 .tb-btn {
   flex: none;
