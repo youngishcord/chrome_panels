@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Start Menu — диагностика синхронизации</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #101418; color: #e8eaed; margin: 0; padding: 24px; }
+    h1 { font-size: 18px; }
+    button {
+      background: #4c6ef5; color: #fff; border: 0; border-radius: 8px;
+      padding: 10px 18px; font-size: 14px; cursor: pointer;
+    }
+    pre {
+      background: #1a1f26; border-radius: 8px; padding: 14px;
+      white-space: pre-wrap; word-break: break-all; font-size: 13px; line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <h1>Диагностика синхронизации Start Menu</h1>
+  <p>Нажмите кнопку. Если откроется окно входа Google — войдите и подтвердите доступ.</p>
+  <button id="run">Запустить диагностику</button>
+  <pre id="out">Результат появится здесь…</pre>
+  <script src="js/debug.js"></script>
+</body>
+</html>

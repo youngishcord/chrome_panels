@@ -18,6 +18,7 @@
  * Лимитов 100 КБ больше нет: чанки и MAX_ITEMS убраны, файл один.
  */
 
+const SCHEMA = 1;
 const CONFIG_KEY = 'sm:config'; // локальный кэш конфига
 const DRIVE_FILE_NAME = 'start-menu.json';
 const DRIVE_FILE_ID_KEY = 'sm:drive-file-id';
@@ -207,6 +208,17 @@ async function driveToken(interactive) {
   });
 }
 
+/** Диагностика: какие scope реально выданы токену (видно в консоли F12). */
+async function logTokenScopes() {
+  try {
+    const t = await driveToken(false);
+    const info = await fetch(`https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${t}`).then((r) => r.json());
+    console.log('[start-menu] scope токена:', info.scope || '(нет поля scope)');
+  } catch (err) {
+    console.warn('[start-menu] не удалось проверить scope токена', err);
+  }
+}
+
 async function driveFetch(url, opts = {}, interactive = false) {
   const token = await driveToken(interactive);
   const res = await fetch(url, {
@@ -214,12 +226,19 @@ async function driveFetch(url, opts = {}, interactive = false) {
     headers: { ...(opts.headers || {}), Authorization: `Bearer ${token}` },
   });
   if (res.status === 401) {
-    // протухший токен — сбросить кэш и один раз пройти интерактивно
+    // протухший токен — сбросить кэш, дальше попробуем интерактивно
     await new Promise((resolve) => {
       try { chrome.identity.removeCachedAuthToken({ token }, () => resolve()); }
       catch { resolve(); }
     });
     throw new Error('auth-expired');
+  }
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.text()).slice(0, 250); } catch { /* тело может быть недоступно */ }
+    const err = new Error(`HTTP ${res.status}${detail ? ': ' + detail : ''}`);
+    err.status = res.status;
+    throw err;
   }
   return res;
 }
@@ -239,7 +258,9 @@ async function findDriveFile() {
 }
 
 async function createDriveFile(json) {
-  const meta = { name: DRIVE_FILE_NAME, parents: [{ id: 'appDataFolder' }] };
+  // parents — массив строк (формат files.create); объект {id:...} Drive
+  // не понимает и кладёт файл в корень, где у drive.appdata нет прав → 403
+  const meta = { name: DRIVE_FILE_NAME, parents: ['appDataFolder'] };
   const res = await driveFetch(`${DRIVE_API}/files?fields=id`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -337,6 +358,7 @@ async function writeNow() {
     await pushDriveFile(fileId, json);
     syncWarned = false;
   } catch (err) {
+    if (err?.status === 403) await resetDriveCache();
     handleSyncError(err);
   }
 }
@@ -353,10 +375,17 @@ function scheduleSave() {
 
 function handleSyncError(err) {
   const msg = String(err?.message || err);
+  console.error('[start-menu] sync error:', err);
   if (syncWarned) return;
   syncWarned = true;
-  if (/HTTP 40[13]/.test(msg) || /auth/.test(msg)) {
+  if (/auth-expired/.test(msg)) {
     emitError('Синхронизация: нужна повторная авторизация Google — нажмите на чип синхронизации.');
+  } else if (/HTTP 403/.test(msg) && /not been used|disabled/i.test(msg)) {
+    emitError('Google Drive API не включён в проекте OAuth-клиента. Включите его в Google Cloud Console.');
+  } else if (/sufficient permissions/i.test(msg)) {
+    emitError('Drive отклонил доступ (scope drive.appdata не выдан). Кликните по чипу ещё раз — откроется окно согласия с запросом scopes.');
+  } else if (/HTTP 403/.test(msg)) {
+    emitError('Drive отказал (403): ' + msg);
   } else {
     emitError('Синхронизация недоступна: ' + msg);
   }
@@ -375,6 +404,7 @@ async function tryEnableSync() {
   try {
     await bootstrapSync();
   } catch (err) {
+    if (err?.status === 403) await resetDriveCache();
     handleSyncError(err);
   }
   return true;
@@ -393,11 +423,8 @@ async function bootstrapSync() {
     return;
   }
   const remote = await pullDriveFile(fileId);
-  if (remote === 'not-modified') {
-    remoteStamp = Date.now();
-    remoteStampMeta = meta;
-    return;
-  }
+  if (remote === 'not-modified') return; // удалённая версия та же, что мы уже видели
+
   const remoteMeta = remote?.meta || {};
   const remoteStampVal = remoteMeta.updatedAt || 0;
   if (remote.state && remoteStampVal > remoteStamp) {
@@ -442,10 +469,23 @@ async function pollOnce() {
     }
     syncWarned = false;
   } catch (err) {
+    if (err?.status === 403) await resetDriveCache();
     handleSyncError(err);
   } finally {
     pollInFlight = false;
   }
+}
+
+/** При 403 на файле: удалить его из Drive и сбросить кэш — следующий цикл
+ *  пересоздаст файл начисто (иногда помогает от «протухшего» файла). */
+async function resetDriveCache() {
+  const stored = await chrome.storage.local.get(DRIVE_FILE_ID_KEY);
+  const fileId = stored[DRIVE_FILE_ID_KEY];
+  if (fileId) {
+    try { await driveFetch(`${DRIVE_API}/files/${fileId}`, { method: 'DELETE' }, false, 'Drive delete'); }
+    catch { /* файла мог не быть */ }
+  }
+  await chrome.storage.local.remove([DRIVE_FILE_ID_KEY, DRIVE_ETAG_KEY]);
 }
 
 function startPolling() {
@@ -563,12 +603,22 @@ export async function signIn() {
     emitError('Синхронизация не настроена: впишите client_id OAuth-клиента в manifest.json (поле oauth2).');
     return false;
   }
+  // Сбрасываем кэшированный токен, чтобы consent-экран спросил заново
+  // (иначе Chrome отдаст старый токен без новых scopes).
+  try {
+    const old = await driveToken(false);
+    await new Promise((resolve) => {
+      try { chrome.identity.removeCachedAuthToken({ token: old }, () => resolve()); }
+      catch { resolve(); }
+    });
+  } catch { /* токена не было — не страшно */ }
   try {
     await driveToken(true);
   } catch (err) {
     emitError('Не удалось войти в Google: ' + (err.message || err));
     return false;
   }
+  logTokenScopes();
   syncAvailable = true;
   syncWarned = false;
   try {

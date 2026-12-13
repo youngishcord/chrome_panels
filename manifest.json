@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAju5qP+pnImSN3yJ1aks1aCIG6LWxgf8mY7HhiUfF9xAJDFV+nw1eKF/QqyNbNx45q3VaXLj+8DVj3wxerPBIS+27RLCD/MhiBVrDfnUC179wzY1WIwrsn4epypOi6ZwDynnyGXdPe+kGQEc029bk2XyTV5RniLhwKWsVmXMf6aezYPKzAZ4uCjEOV6XFMd4EeSu/V8FXHOpK8K2a3XAbHiA6BjYZr3ysyKA9GCJdPza4TT5F0iH6qMD4d8P7CUIJSpNvJiydEcufW0r5gFGvlz594uieRsAYxC8NoBNHsEIubbfAsBsMfTLb8VC27Yx62agauavv7aMWmxrzQeb2bQIDAQAB",
   "oauth2": {
-    "client_id": "REPLACE_ME.apps.googleusercontent.com",
+    "client_id": "46182254500-8ltfsi45e30ji3scu9ug4065vfln5mmq.apps.googleusercontent.com",
     "scopes": ["https://www.googleapis.com/auth/drive.appdata"]
   },
   "name": "Start Menu — панели сайтов",
