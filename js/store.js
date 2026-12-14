@@ -428,11 +428,12 @@ async function bootstrapSync() {
   const remoteMeta = remote?.meta || {};
   const remoteStampVal = remoteMeta.updatedAt || 0;
   if (remote.state && remoteStampVal > remoteStamp) {
-    // удалённая версия новее — принимаем её
+    // удалённая версия новее — принимаем её; хэш уже известен, чтобы
+    // следующее writeNow не отправляло ту же версию обратно (эхо)
     state = normalize(remote.state);
     remoteStamp = remoteStampVal;
     remoteStampMeta = remoteMeta;
-    lastPushedHash = null;
+    lastPushedHash = remoteMeta.hash || null;
     await saveLocalCache(remoteMeta);
     notify();
   } else {
@@ -463,7 +464,7 @@ async function pollOnce() {
       state = normalize(remote.state);
       remoteStamp = remoteStampVal;
       remoteStampMeta = remoteMeta;
-      lastPushedHash = null;
+      lastPushedHash = remoteMeta.hash || null;
       await saveLocalCache(remoteMeta);
       notify();
     }
@@ -568,6 +569,76 @@ export async function replaceAll(next) {
 /** Размер конфига в байтах (лимитов больше нет — просто для статуса). */
 export async function usage() {
   return { bytes: byteLength(JSON.stringify(state)) };
+}
+
+/**
+ * Принудительная синхронизация (кнопка в настройках): проверяет токен
+ * (при необходимости открывает окно входа Google — клик по кнопке и есть
+ * пользовательский жест), сверяется с Drive и пушит локальную версию,
+ * если она новее. Возвращает true при успехе; ошибки уходят в onError.
+ */
+export async function forceSync() {
+  if (!oauthConfigured()) {
+    emitError('Синхронизация не настроена: впишите client_id OAuth-клиента в manifest.json (поле oauth2).');
+    return false;
+  }
+  try {
+    await driveToken(false); // silent — без окна входа
+  } catch {
+    try {
+      await driveToken(true); // интерактивно — пользователь кликнул по кнопке
+    } catch (err) {
+      emitError('Не удалось войти в Google: ' + (err.message || err));
+      return false;
+    }
+  }
+  syncAvailable = true;
+  syncWarned = false;
+  try {
+    let fileId = await findDriveFile();
+    if (!fileId) {
+      // файла в Drive нет — создаём и кладём локальную версию
+      const json = JSON.stringify(state);
+      const hash = await sha256(json);
+      const meta = buildMeta();
+      meta.hash = hash;
+      remoteStamp = Math.max(remoteStamp, meta.updatedAt);
+      remoteStampMeta = meta;
+      fileId = await createDriveFile(json);
+      await pushDriveFile(fileId, json);
+      await saveLocalCache(meta);
+      lastPushedHash = hash;
+      return true;
+    }
+    const remote = await pullDriveFile(fileId);
+    if (remote === 'not-modified') return true; // удалённая версия та же — делать нечего
+    const remoteMeta = remote?.meta || {};
+    if (remote.state && (remoteMeta.updatedAt || 0) > remoteStamp) {
+      // удалённая версия новее — принимаем её, ничего не пушим обратно
+      state = normalize(remote.state);
+      remoteStamp = remoteMeta.updatedAt || 0;
+      remoteStampMeta = remoteMeta;
+      lastPushedHash = remoteMeta.hash || null;
+      await saveLocalCache(remoteMeta);
+      notify();
+      return true;
+    }
+    // наша версия новее — пушим
+    const json = JSON.stringify(state);
+    const hash = await sha256(json);
+    const meta = buildMeta();
+    meta.hash = hash;
+    remoteStamp = Math.max(remoteStamp, meta.updatedAt);
+    remoteStampMeta = meta;
+    await pushDriveFile(fileId, json);
+    await saveLocalCache(meta);
+    lastPushedHash = hash;
+    return true;
+  } catch (err) {
+    if (err?.status === 403) await resetDriveCache();
+    handleSyncError(err);
+    return false;
+  }
 }
 
 /**

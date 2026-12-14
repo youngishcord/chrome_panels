@@ -149,7 +149,7 @@ export function buildPresetGrid(render) {
 }
 
 /** Повесить обработчики всех контролов ящика настроек. */
-export function wireDrawer(render) {
+export function wireDrawer(render, refreshStatus) {
   document.getElementById('set-theme').addEventListener('change', (e) => {
     store.mutate((s) => { s.settings.theme = e.target.value; });
     applyTheme();
@@ -235,6 +235,26 @@ export function wireDrawer(render) {
   document.getElementById('btn-reset').addEventListener('click', async () => {
     const ok = await confirmDialog('Удалить всё?', 'Все сайты и панели на всех устройствах станут пустыми.', { danger: true, okLabel: 'Удалить' });
     if (ok) store.mutate((s) => { s.groups = []; s.sites = []; });
+  });
+
+  // принудительная синхронизация: токен (возможно, с окном входа) + сверка с Drive
+  document.getElementById('btn-force-sync')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Синхронизация…';
+    try {
+      const ok = await store.forceSync();
+      toast(ok ? 'Синхронизация выполнена' : 'Синхронизация не удалась — см. сообщение об ошибке', { type: ok ? 'info' : 'error', timeout: ok ? 2500 : 9000 });
+      refreshStatus?.(); // обновить чип синка
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Синхронизировать сейчас';
+    }
+  });
+
+  // страница диагностики синка (debug.html) в новой вкладке
+  document.getElementById('btn-debug-sync')?.addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('debug.html') });
   });
 
   document.getElementById('btn-seed')?.addEventListener('click', seedFromHistory);
