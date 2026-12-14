@@ -639,7 +639,7 @@ async function renderStatus() {
     const email = sync.email || '';
     ui.syncChip.textContent = '';
     ui.syncChip.append(
-      iconNode('cloud', 12),
+      iconNode('cloud', 20),
       document.createTextNode(email && sync.available
         ? ` ${email.split('@')[0]}`
         : (sync.available ? ' синхр.' : sync.configured ? 'войти' : 'нет синка')),
