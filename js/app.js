@@ -757,7 +757,7 @@ export async function boot() {
   bindPanels(() => ui.panels);
   applyTheme();
   buildPresetGrid(render);
-  wireDrawer(render);
+  wireDrawer(render, renderStatus);
   wireGlobal();
   render();
 
