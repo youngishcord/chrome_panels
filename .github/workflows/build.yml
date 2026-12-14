@@ -10,39 +10,40 @@ permissions:
   contents: write # создание тегов и релизов
 
 jobs:
-  # На пуш в main: если версия в manifest.json новая (тега v<version> нет) —
-  # создаём и пушим тег. Он триггерит job build, который соберёт архив и
-  # опубликует релиз. Рутина разработчика — только bump version в manifest.json.
-  tag-on-version-bump:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # история нужна для проверки наличия тега
 
-      - name: Создать тег при изменении версии
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(node -p "require('./manifest.json').version")
-          tag="v${version}"
-          if git ls-remote --tags origin "refs/tags/${tag}" | grep -q .; then
-            echo "Тег ${tag} уже существует — релиз не нужен"
-            exit 0
-          fi
-          echo "Новая версия ${version} — создаю тег ${tag}"
-          git tag "${tag}"
-          git push origin "${tag}"
-
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
       - name: Определить версию из manifest.json
         id: version
         run: echo "version=$(node -p "require('./manifest.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Создать тег при bump версии в main
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          tag="v${version}"
+          # Теги, созданные GITHUB_TOKEN, не триггерят workflows — поэтому
+          # релиз создаётся здесь же, а не по повторному срабатыванию на теге.
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            if git ls-remote --tags origin "refs/tags/${tag}" | grep -q .; then
+              echo "Тег ${tag} уже существует — релиз не нужен"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Новая версия ${version} — создаю тег ${tag}"
+              git tag "${tag}"
+              git push origin "${tag}"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            # запуск по тегу (в т.ч. созданный вручную)
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Собрать архив расширения
         run: |
@@ -59,12 +60,15 @@ jobs:
           name: start-menu-${{ steps.version.outputs.version }}
           path: start-menu-*.zip
 
-      - name: Выпустить на теге (v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Опубликовать релиз
+        if: steps.tag.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" \
+          tag="${{ github.ref_name }}"
+          # на пуше в main github.ref_name = 'main', берём созданный тег
+          [ "$tag" = "main" ] && tag="v${{ steps.version.outputs.version }}"
+          gh release create "$tag" \
             "start-menu-${{ steps.version.outputs.version }}.zip" \
-            --title "${{ github.ref_name }}" \
+            --title "$tag" \
             --generate-notes
