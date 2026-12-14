@@ -15,6 +15,7 @@
  */
 
 import * as store from './store.js';
+import * as updates from './updates.js';
 import {
   bindPanels, COLS, ROWS, GAP, CELL_H, pitchX, cellFromPoint,
   firstFreePos, occupantAt, dropOnGrid, placeAt,
@@ -74,6 +75,7 @@ function clearHoverTiles() {
 //   __sm.dragging / __sm.hoverStack / __sm.hoverTiles / __sm.state()
 window.__sm = {
   store,
+  updates, // отладка: __sm.updates.checkForUpdate({ force: true })
   stackGroups,
   splitMerged,
   groupTiles: groupTilesById,
@@ -776,6 +778,10 @@ export async function boot() {
 
   renderStatus();
   setInterval(renderStatus, 30_000);
+
+  // проверка обновлений через GitHub Releases — не блокирует отрисовку,
+  // ошибки тихие внутри модуля
+  updates.checkForUpdate().catch(() => {});
 }
 
 boot().catch((err) => {
