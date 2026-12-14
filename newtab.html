@@ -135,7 +135,10 @@
       <section class="set-block">
         <h3>О расширении</h3>
         <p class="hint">Версия: <b id="about-version"></b> · <a id="about-releases" href="#" target="_blank" rel="noopener">релизы на GitHub</a></p>
-        <p class="hint">Обновление: скачайте zip из релиза и распакуйте в папку расширения (автоматическая установка отключена: Defender блокирует её код — см. ветку auto-updater)</p>
+        <div class="row">
+          <button id="btn-check-update" class="btn ghost">Проверить обновления</button>
+        </div>
+        <p class="hint">Кнопка запускает git-скрипт (update.ps1) через обработчик startmenu-update:// — один раз зарегистрируйте его: <b>install-update-handler.ps1</b>. Ручной путь: распаковать zip из релиза в папку расширения.</p>
       </section>
     </div>
   </aside>

@@ -740,15 +740,37 @@ function wireGlobal() {
   document.getElementById('btn-empty-add').addEventListener('click', addPoolSite);
   document.getElementById('btn-add-group')?.addEventListener('click', addGroup);
 
-  // блок «О расширении»: версия и ссылка на релизы.
-  // Кнопки авто-обновления нет: Windows Defender детектит код установки
-  // (js/updater.js) как Trojan:Win32/Fauppod.A!cl — он убран из сборки и
-  // сохранён в ветке «auto-updater».
-  // Обновление вручную: zip из релиза → распаковка в папку расширения.
+  // блок «О расширении»: версия, ссылка на релизы, кнопка обновления.
+  // Авто-установка внутри расширения убрана (Defender детектит её код как
+  // Trojan:Win32/Fauppod.A!cl — код в ветке «auto-updater»). Кнопка вместо
+  // этого запускает git-скрипт (update.ps1) через обработчик протокола
+  // startmenu-update:// — регистрируется один раз: install-update-handler.ps1.
   try {
     document.getElementById('about-version').textContent = chrome.runtime.getManifest().version;
     document.getElementById('about-releases').href = updates.REPO_URL + '/releases';
   } catch { /* манифест недоступен — блок остаётся пустым */ }
+  document.getElementById('btn-check-update').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Проверяю…';
+    try {
+      const res = await updates.checkForUpdate({ force: true, silent: true });
+      if (!res) {
+        toast('Установлена последняя версия');
+        return;
+      }
+      // Запуск git-скрипта через custom-protocol handler. Если обработчик
+      // не зарегистрирован, Chrome просто не откроет ссылку — останется
+      // ручной способ (zip из релиза) и подсказка в настройках.
+      window.open('startmenu-update://update');
+      toast(`Запускаю обновление до ${res.version} — окно скрипта откроется отдельно`, { timeout: 8000 });
+    } catch (err) {
+      toast('Не удалось проверить обновления: ' + (err?.message || err), { type: 'error', timeout: 9000 });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Проверить обновления';
+    }
+  });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -797,8 +819,13 @@ export async function boot() {
   setInterval(renderStatus, 30_000);
 
   // проверка обновлений через GitHub Releases — не блокирует отрисовку;
-  // при найденном обновлении updates.js покажет тост со ссылкой на релизы
-  updates.checkForUpdate().catch(() => {});
+  // при найденном обновлении кнопка становится «Обновить до X.Y.Z»
+  updates.checkForUpdate().then((res) => {
+    if (res) {
+      const btn = document.getElementById('btn-check-update');
+      if (btn) btn.textContent = `Обновить до ${res.version}`;
+    }
+  }).catch(() => {});
 }
 
 boot().catch((err) => {
