@@ -16,6 +16,7 @@
 
 import * as store from './store.js';
 import * as updates from './updates.js';
+import * as updater from './updater.js';
 import {
   bindPanels, COLS, ROWS, GAP, CELL_H, pitchX, cellFromPoint,
   firstFreePos, occupantAt, dropOnGrid, placeAt,
@@ -76,6 +77,7 @@ function clearHoverTiles() {
 window.__sm = {
   store,
   updates, // отладка: __sm.updates.checkForUpdate({ force: true })
+  updater, // отладка: __sm.updater.run()
   stackGroups,
   splitMerged,
   groupTiles: groupTilesById,
@@ -740,7 +742,7 @@ function wireGlobal() {
   document.getElementById('btn-empty-add').addEventListener('click', addPoolSite);
   document.getElementById('btn-add-group')?.addEventListener('click', addGroup);
 
-  // блок «О расширении»: версия, ссылка на релизы, проверка обновлений
+  // блок «О расширении»: версия, ссылка на релизы, проверка/установка обновлений
   try {
     document.getElementById('about-version').textContent = chrome.runtime.getManifest().version;
     document.getElementById('about-releases').href = updates.REPO_URL + '/releases';
@@ -751,12 +753,14 @@ function wireGlobal() {
     btn.textContent = 'Проверяю…';
     try {
       const res = await updates.checkForUpdate({ force: true, silent: true });
-      toast(res
-        ? `Доступна версия ${res.version} — открой релизы и распакуй архив поверх папки расширения`
-        : 'Установлена последняя версия');
-      if (res) window.open(res.url, '_blank', 'noopener');
-    } catch {
-      toast('Не удалось проверить обновления', { type: 'error' });
+      if (!res) {
+        toast('Установлена последняя версия');
+        return;
+      }
+      // автоматическая установка: скачивание → распаковка в папку → reload
+      await updater.run({ version: res.version, url: res.url, assets: res.assets });
+    } catch (err) {
+      toast('Не удалось обновить: ' + (err?.message || err), { type: 'error', timeout: 9000 });
     } finally {
       btn.disabled = false;
       btn.textContent = 'Проверить обновления';
@@ -809,9 +813,24 @@ export async function boot() {
   renderStatus();
   setInterval(renderStatus, 30_000);
 
-  // проверка обновлений через GitHub Releases — не блокирует отрисовку,
-  // ошибки тихие внутри модуля
-  updates.checkForUpdate().catch(() => {});
+  // проверка обновлений через GitHub Releases — не блокирует отрисовку;
+  // при найденном обновлении кнопка в настройках становится «Обновить до X.Y.Z»
+  updates.checkForUpdate().then((res) => {
+    if (res) {
+      const btn = document.getElementById('btn-check-update');
+      if (btn) btn.textContent = `Обновить до ${res.version}`;
+    }
+  }).catch(() => {});
+
+  // результат автоматической установки (флаг кладёт js/updater.js перед reload)
+  try {
+    const c = await chrome.storage.local.get(updater.APPLIED_KEY);
+    const v = c[updater.APPLIED_KEY];
+    if (v) {
+      await chrome.storage.local.remove(updater.APPLIED_KEY);
+      toast(`Расширение обновлено до ${v}`);
+    }
+  } catch { /* не критично */ }
 }
 
 boot().catch((err) => {

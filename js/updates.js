@@ -1,11 +1,10 @@
 /**
  * Проверка обновлений через GitHub Releases API.
  *
- * Распакованное расширение Chrome не обновляется само (MV3 без self-hosted
- * update_url), поэтому расширение сравнивает свою версию с последним релизом
- * репозитория и показывает плашку с кнопкой «Обновить» — переход на страницу
- * релиза, где лежат архивы. Обновление ручной: скачать zip → распаковать
- * поверх папки расширения → перезагрузить расширение.
+ * Расширение сравнивает свою версию с последним релизом репозитория. Кнопка
+ * «Обновить» запускает автоматическую установку (js/updater.js): скачивание
+ * zip релиза, распаковка в папку расширения и перезагрузка — при одном разовом
+ * разрешении на запись в эту папку (File System Access API).
  *
  * Результат кэшируется на сутки (и «нет обновления», и «есть»): GitHub API
  * без токена лимитирован (60/час на IP), а проверять каждый раз лишнее.
@@ -39,7 +38,7 @@ export function isNewer(a, b) {
   return false;
 }
 
-function installedVersion() {
+export function installedVersion() {
   try {
     return chrome.runtime.getManifest().version;
   } catch {
@@ -67,8 +66,27 @@ let shownThisSession = false; // одна плашка за сессию вкл�
 /** Алиас для отладки/консоли: __sm.updates.check({ force: true }). */
 export const check = checkForUpdate;
 
+/** Последний релиз репозитория (сырой ответ GitHub API) или null при ошибке. */
+export async function latestRelease() {
+  try {
+    const res = await fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error(`GitHub ${res.status}`);
+    return await res.json();
+  } catch (err) {
+    console.debug('[start-menu] releases/latest недоступны', err);
+    return null;
+  }
+}
+
+/** zip-архивы релиза: [{ name, url }] — для автоматической установки. */
+function zipAssets(release) {
+  return (Array.isArray(release?.assets) ? release.assets : [])
+    .filter((a) => a && a.name && a.browser_download_url && a.name.toLowerCase().endsWith('.zip'))
+    .map((a) => ({ name: a.name, url: a.browser_download_url }));
+}
+
 /**
- * Проверить обновления. Возвращает { available, version, url } | null.
+ * Проверить обновления. Возвращает { available, version, url, assets } | null.
  * force: true — игнорировать кэш (кнопка «Проверить обновления»/отладка).
  * silent: true — не показывать тост (вызывающий сам отрисует результат).
  * Ошибки сети/GitHub — тихие (console.debug), тостов об ошибках нет.
@@ -79,6 +97,7 @@ export async function checkForUpdate({ force = false, silent = false } = {}) {
   let available = false;
   let version = null;
   let url = '';
+  let assets = [];
   let useCache = false;
 
   if (!force) {
@@ -86,6 +105,7 @@ export async function checkForUpdate({ force = false, silent = false } = {}) {
     if (cached && Date.now() - cached.ts < CHECK_TTL_MS) {
       version = cached.version || null;
       url = cached.url || '';
+      assets = Array.isArray(cached.assets) ? cached.assets : [];
       // свежий кэш — GitHub не дёргаем; актуальность перепроверяем по текущей
       // версии (кэш мог остаться от времени до обновления расширения)
       available = Boolean(version && url && isNewer(version, current));
@@ -95,13 +115,13 @@ export async function checkForUpdate({ force = false, silent = false } = {}) {
 
   if (!useCache) {
     try {
-      const res = await fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } });
-      if (!res.ok) throw new Error(`GitHub ${res.status}`);
-      const release = await res.json();
-      version = parseTag(release?.tag_name);
-      url = release?.html_url || '';
+      const release = await latestRelease();
+      if (!release) return null; // сетевая ошибка не кэшируется
+      version = parseTag(release.tag_name);
+      url = release.html_url || '';
+      assets = zipAssets(release);
       available = Boolean(version && url && isNewer(version, current));
-      await writeCache(available ? { version, url } : { version: null, url: '' });
+      await writeCache(available ? { version, url, assets } : { version: null, url: '', assets: [] });
     } catch (err) {
       console.debug('[start-menu] проверка обновлений не удалась', err);
       return null; // сетевая ошибка не кэшируется — повтор при следующем открытии
@@ -111,16 +131,21 @@ export async function checkForUpdate({ force = false, silent = false } = {}) {
   if (available && !shownThisSession && !silent) {
     shownThisSession = true;
     toast(
-      `Доступна версия ${version} — скачайте архив из релиза и распакуйте поверх папки расширения`,
+      `Доступна версия ${version} — установить автоматически?`,
       {
         timeout: 0,
         action: {
           label: 'Обновить',
-          onClick: () => { try { chrome.tabs.create({ url }); } catch { /* ignore */ } },
+          onClick: () => {
+            // динамический импорт — чтобы не было цикла updates ↔ updater
+            import('./updater.js')
+              .then((m) => m.run({ version, url, assets }))
+              .catch((err) => toast('Не удалось обновить: ' + (err?.message || err), { type: 'error', timeout: 9000 }));
+          },
         },
       },
     );
   }
 
-  return available ? { available, version, url } : null;
+  return available ? { available, version, url, assets } : null;
 }
