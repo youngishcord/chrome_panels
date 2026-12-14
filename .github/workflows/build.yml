@@ -7,9 +7,34 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # только для создания release на тегах
+  contents: write # создание тегов и релизов
 
 jobs:
+  # На пуш в main: если версия в manifest.json новая (тега v<version> нет) —
+  # создаём и пушим тег. Он триггерит job build, который соберёт архив и
+  # опубликует релиз. Рутина разработчика — только bump version в manifest.json.
+  tag-on-version-bump:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # история нужна для проверки наличия тега
+
+      - name: Создать тег при изменении версии
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          tag="v${version}"
+          if git ls-remote --tags origin "refs/tags/${tag}" | grep -q .; then
+            echo "Тег ${tag} уже существует — релиз не нужен"
+            exit 0
+          fi
+          echo "Новая версия ${version} — создаю тег ${tag}"
+          git tag "${tag}"
+          git push origin "${tag}"
+
   build:
     runs-on: ubuntu-latest
     steps:
