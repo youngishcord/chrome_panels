@@ -88,6 +88,7 @@ export function defaultState() {
         images: [], // [{ id, kind: 'url', url } | { id, kind: 'local', localId }]
         current: 0, // индекс показываемой картинки
         auto: false, // автосмена в случайном порядке
+        random: true, // true: случайная картинка; false: по очереди (следующая в списке)
         everyMin: 10, // интервал автосмены (минуты)
         dim: 0.45, // затемнение поверх картинки
       },
@@ -120,6 +121,7 @@ function migrateBackground(bg) {
       localId: im.localId || null,
     }));
   bg.current = Math.min(Math.max(0, Number(bg.current) || 0), Math.max(0, bg.images.length - 1));
+  bg.random = bg.random !== false; // по умолчанию — случайный порядок
 }
 
 /** Починка данных из старой/поврежденной версии: гарантируем все поля. */

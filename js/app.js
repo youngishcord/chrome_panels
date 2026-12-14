@@ -603,7 +603,10 @@ async function syncBackground(bg) {
   syncImageHighlight(bg);
 }
 
-/** Авто-смена слайд-шоу: случайная картинка (не текущая) каждые N минут. */
+/**
+ * Авто-смена слайд-шоу каждые N минут. Порядок: случайная картинка (не
+ * текущая) — по умолчанию; при bg.random === false — следующая по списку.
+ */
 function scheduleSlide(bg) {
   clearInterval(slideTimer);
   slideTimer = null;
@@ -612,9 +615,13 @@ function scheduleSlide(bg) {
     store.mutate((s) => {
       const b = s.settings.background;
       if (b.images.length < 2) return;
-      let i = b.current | 0;
-      while (i === (b.current | 0)) i = Math.floor(Math.random() * b.images.length);
-      b.current = i;
+      if (b.random === false) {
+        b.current = ((b.current | 0) + 1) % b.images.length; // по очереди
+      } else {
+        let i = b.current | 0;
+        while (i === (b.current | 0)) i = Math.floor(Math.random() * b.images.length);
+        b.current = i;
+      }
     });
   }, Math.max(1, bg.everyMin || 10) * 60_000);
 }
@@ -732,6 +739,29 @@ function wireGlobal() {
   document.getElementById('btn-add-site').addEventListener('click', addPoolSite);
   document.getElementById('btn-empty-add').addEventListener('click', addPoolSite);
   document.getElementById('btn-add-group')?.addEventListener('click', addGroup);
+
+  // блок «О расширении»: версия, ссылка на релизы, проверка обновлений
+  try {
+    document.getElementById('about-version').textContent = chrome.runtime.getManifest().version;
+    document.getElementById('about-releases').href = updates.REPO_URL + '/releases';
+  } catch { /* манифест недоступен — блок остаётся пустым */ }
+  document.getElementById('btn-check-update').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Проверяю…';
+    try {
+      const res = await updates.checkForUpdate({ force: true, silent: true });
+      toast(res
+        ? `Доступна версия ${res.version} — открой релизы и распакуй архив поверх папки расширения`
+        : 'Установлена последняя версия');
+      if (res) window.open(res.url, '_blank', 'noopener');
+    } catch {
+      toast('Не удалось проверить обновления', { type: 'error' });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Проверить обновления';
+    }
+  });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {

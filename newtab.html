@@ -69,9 +69,13 @@
               <option value="5">каждые 5 мин</option>
               <option value="10">каждые 10 мин</option>
               <option value="30">каждые 30 мин</option>
-              <option value="60">каждые 60 мин</option>
+              <option value="60">каждый час</option>
+              <option value="720">каждые 12 часов</option>
+              <option value="1440">каждые 24 часа</option>
+              <option value="10080">каждую неделю</option>
             </select>
           </div>
+          <label class="inline" style="display:flex;gap:6px;align-items:center"><input id="bg-random" type="checkbox" checked> случайный порядок <small>(иначе — по очереди)</small></label>
           <small>Файлы с диска хранятся локально (IndexedDB) и не синхронизируются; ссылки синхронизируются.</small>
         </div>
         <label class="field"><span>Затемнение <b id="bg-dim-value">45%</b></span>
@@ -126,6 +130,14 @@
           <label class="btn ghost file-btn">Импорт JSON<input id="btn-import" type="file" accept="application/json"></label>
         </div>
         <button id="btn-reset" class="btn ghost danger-text"><span data-icon="trash" data-icon-size="14"></span> Удалить все панели</button>
+      </section>
+
+      <section class="set-block">
+        <h3>О расширении</h3>
+        <p class="hint">Версия: <b id="about-version"></b> · <a id="about-releases" href="#" target="_blank" rel="noopener">релизы на GitHub</a></p>
+        <div class="row">
+          <button id="btn-check-update" class="btn ghost">Проверить обновления</button>
+        </div>
       </section>
     </div>
   </aside>

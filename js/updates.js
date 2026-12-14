@@ -14,6 +14,7 @@
 import { toast } from './toast.js';
 
 const REPO = 'youngishcord/chrome_panels';
+export const REPO_URL = `https://github.com/${REPO}`;
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const CACHE_KEY = 'sm:update-check';
 const CHECK_TTL_MS = 24 * 60 * 60_000; // сутки
@@ -68,10 +69,11 @@ export const check = checkForUpdate;
 
 /**
  * Проверить обновления. Возвращает { available, version, url } | null.
- * force: true — игнорировать кэш (кнопка «Диагностика»/отладка из консоли).
+ * force: true — игнорировать кэш (кнопка «Проверить обновления»/отладка).
+ * silent: true — не показывать тост (вызывающий сам отрисует результат).
  * Ошибки сети/GitHub — тихие (console.debug), тостов об ошибках нет.
  */
-export async function checkForUpdate({ force = false } = {}) {
+export async function checkForUpdate({ force = false, silent = false } = {}) {
   const current = installedVersion();
 
   let available = false;
@@ -106,7 +108,7 @@ export async function checkForUpdate({ force = false } = {}) {
     }
   }
 
-  if (available && !shownThisSession) {
+  if (available && !shownThisSession && !silent) {
     shownThisSession = true;
     toast(
       `Доступна версия ${version} — скачайте архив из релиза и распакуйте поверх папки расширения`,

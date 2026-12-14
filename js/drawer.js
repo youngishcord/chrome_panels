@@ -124,6 +124,7 @@ export function refreshControls() {
   document.getElementById('color-row').hidden = bg.kind !== 'color';
   document.getElementById('images-row').hidden = bg.kind !== 'images';
   document.getElementById('bg-auto').checked = Boolean(bg.auto);
+  document.getElementById('bg-random').checked = bg.random !== false;
   document.getElementById('bg-every').value = String(bg.everyMin || 10);
   syncImageList(bg);
   document.querySelectorAll('#preset-row .preset').forEach((b) => {
@@ -206,6 +207,10 @@ export function wireDrawer(render, refreshStatus) {
   });
   document.getElementById('bg-every').addEventListener('change', (e) => {
     store.mutate((s) => { s.settings.background.everyMin = Number(e.target.value) || 10; });
+  });
+  // порядок смены: случайный или по очереди
+  document.getElementById('bg-random').addEventListener('change', (e) => {
+    store.mutate((s) => { s.settings.background.random = e.target.checked; });
   });
   document.getElementById('bg-dim').addEventListener('input', (e) => {
     store.mutate((s) => { s.settings.background.dim = Number(e.target.value) / 100; });
