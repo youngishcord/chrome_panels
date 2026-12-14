@@ -233,6 +233,7 @@ async function driveFetch(url, opts = {}, interactive = false) {
     });
     throw new Error('auth-expired');
   }
+  if (res.status === 304) return res; // не ошибка — pullDriveFile её обрабатывает
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.text()).slice(0, 250); } catch { /* тело может быть недоступно */ }
@@ -257,7 +258,7 @@ async function findDriveFile() {
   return id;
 }
 
-async function createDriveFile(json) {
+async function createDriveFile() {
   // parents — массив строк (формат files.create); объект {id:...} Drive
   // не понимает и кладёт файл в корень, где у drive.appdata нет прав → 403
   const meta = { name: DRIVE_FILE_NAME, parents: ['appDataFolder'] };
@@ -298,7 +299,18 @@ async function pullDriveFile(fileId) {
   const doc = await res.json();
   const etag = res.headers.get('etag');
   if (etag) await chrome.storage.local.set({ [DRIVE_ETAG_KEY]: etag });
+  // LEGACY-формат (до фикса обёртки): файл содержит голый state без
+  // { meta, state }. Читаем его как state с пустой метой — иначе старый
+  // файл выглядит «пустым» и затирается дефолтами нового устройства.
+  if (doc && !doc.state && Array.isArray(doc.sites)) {
+    return { meta: {}, state: doc, legacy: true };
+  }
   return { meta: doc?.meta || {}, state: doc?.state };
+}
+
+/** Есть ли в state хоть что-то (плитки/панели) — для защиты от затирания. */
+function stateHasContent(s) {
+  return Boolean(s && ((s.sites || []).length || (s.groups || []).length));
 }
 
 /* ------------------------------------------------------ local cache I/O */
@@ -335,6 +347,31 @@ function buildMeta() {
 
 let remoteStampMeta = null; // meta последней известной удалённой версии
 
+/**
+ * Содержимое файла синхронизации: { schema, meta, state } — именно этот
+ * вид ожидает pullDriveFile. Голый state пушить нельзя: другое устройство
+ * не найдёт в файле ни meta, ни state и никогда не примет обновление.
+ */
+function docJson(meta) {
+  return JSON.stringify({ schema: SCHEMA, meta, state });
+}
+
+/**
+ * Отправить текущее локальное состояние на устройство-файл (наша версия
+ * «новее»). Обновляет мету, локальный кэш и хэш подавления эха.
+ */
+async function pushCurrent(fileId) {
+  const stateJson = JSON.stringify(state);
+  const hash = await sha256(stateJson);
+  const meta = buildMeta();
+  meta.hash = hash;
+  remoteStamp = Math.max(remoteStamp, meta.updatedAt);
+  remoteStampMeta = meta;
+  await pushDriveFile(fileId, docJson(meta));
+  await saveLocalCache(meta);
+  lastPushedHash = hash;
+}
+
 async function writeNow() {
   const json = JSON.stringify(state);
   const hash = await sha256(json);
@@ -354,8 +391,8 @@ async function writeNow() {
   if (!syncAvailable) { syncAvailable = await tryEnableSync(); if (!syncAvailable) return; }
   try {
     let fileId = await findDriveFile();
-    if (!fileId) fileId = await createDriveFile(json);
-    await pushDriveFile(fileId, json);
+    if (!fileId) fileId = await createDriveFile();
+    await pushDriveFile(fileId, docJson(nextMeta));
     syncWarned = false;
   } catch (err) {
     if (err?.status === 403) await resetDriveCache();
@@ -417,9 +454,8 @@ async function tryEnableSync() {
 async function bootstrapSync() {
   let fileId = await findDriveFile();
   if (!fileId) {
-    const json = JSON.stringify(state);
-    fileId = await createDriveFile(json);
-    await pushDriveFile(fileId, json);
+    fileId = await createDriveFile();
+    await pushCurrent(fileId);
     return;
   }
   const remote = await pullDriveFile(fileId);
@@ -427,7 +463,12 @@ async function bootstrapSync() {
 
   const remoteMeta = remote?.meta || {};
   const remoteStampVal = remoteMeta.updatedAt || 0;
-  if (remote.state && remoteStampVal > remoteStamp) {
+  // защита от затирания: если локальный конфиг пуст, а удалённый непустой —
+  // принимаем удалённый (например, после переустановки расширения
+  // chrome.storage.local чистый, а данные остались в Drive)
+  const adopt = Boolean(remote.state) && (!stateHasContent(state)
+    || (stateHasContent(remote.state) && remoteStampVal > remoteStamp));
+  if (adopt) {
     // удалённая версия новее — принимаем её; хэш уже известен, чтобы
     // следующее writeNow не отправляло ту же версию обратно (эхо)
     state = normalize(remote.state);
@@ -438,10 +479,7 @@ async function bootstrapSync() {
     notify();
   } else {
     // наша версия новее (или Drive пуст) — отправляем
-    const json = JSON.stringify(state);
-    const hash = await sha256(json);
-    await pushDriveFile(fileId, json);
-    lastPushedHash = hash;
+    await pushCurrent(fileId);
   }
 }
 
@@ -459,8 +497,11 @@ async function pollOnce() {
     if (remote === 'not-modified') return;
     const remoteMeta = remote?.meta || {};
     const remoteStampVal = remoteMeta.updatedAt || 0;
-    // last-write-wins: берём удалённую, если она новее последней увиденной версии
-    if (remote.state && remoteStampVal > remoteStamp) {
+    // last-write-wins: берём удалённую, если она новее последней увиденной версии;
+    // плюс защита от затирания непустого удалённого конфига пустым локальным
+    const adopt = Boolean(remote.state) && (!stateHasContent(state)
+      || (stateHasContent(remote.state) && remoteStampVal > remoteStamp));
+    if (adopt) {
       state = normalize(remote.state);
       remoteStamp = remoteStampVal;
       remoteStampMeta = remoteMeta;
@@ -598,16 +639,8 @@ export async function forceSync() {
     let fileId = await findDriveFile();
     if (!fileId) {
       // файла в Drive нет — создаём и кладём локальную версию
-      const json = JSON.stringify(state);
-      const hash = await sha256(json);
-      const meta = buildMeta();
-      meta.hash = hash;
-      remoteStamp = Math.max(remoteStamp, meta.updatedAt);
-      remoteStampMeta = meta;
-      fileId = await createDriveFile(json);
-      await pushDriveFile(fileId, json);
-      await saveLocalCache(meta);
-      lastPushedHash = hash;
+      fileId = await createDriveFile();
+      await pushCurrent(fileId);
       return true;
     }
     const remote = await pullDriveFile(fileId);
@@ -624,21 +657,49 @@ export async function forceSync() {
       return true;
     }
     // наша версия новее — пушим
-    const json = JSON.stringify(state);
-    const hash = await sha256(json);
-    const meta = buildMeta();
-    meta.hash = hash;
-    remoteStamp = Math.max(remoteStamp, meta.updatedAt);
-    remoteStampMeta = meta;
-    await pushDriveFile(fileId, json);
-    await saveLocalCache(meta);
-    lastPushedHash = hash;
+    await pushCurrent(fileId);
     return true;
   } catch (err) {
     if (err?.status === 403) await resetDriveCache();
     handleSyncError(err);
     return false;
   }
+}
+
+/**
+ * Восстановление данных из резервных копий Drive (revisions). Drive хранит
+ * историю версий файла — можно откатиться к последней версии с непустым
+ * конфигом, если текущая была затёрта (например, дефолтами после
+ * переустановки расширения). Вызывается из консоли:
+ *   __sm.store.restoreFromRevision()
+ * Возвращает true, если нашли и применили более старую версию.
+ */
+export async function restoreFromRevision() {
+  const fileId = await findDriveFile();
+  if (!fileId) { emitError('Восстановление: файла синхронизации нет в Drive'); return false; }
+  const res = await driveFetch(`${DRIVE_API}/files/${fileId}/revisions?pageSize=100`);
+  const { revisions = [] } = await res.json();
+  for (const rev of revisions) {
+    let doc = null;
+    try {
+      const r = await driveFetch(`${DRIVE_API}/files/${fileId}/revisions/${rev.id}?alt=media`);
+      if (r.ok) doc = await r.json();
+    } catch { /* ревизия может быть недоступна — пропускаем */ }
+    if (!doc) continue;
+    // и текущий формат ({meta, state}), и legacy (голый state)
+    const st = doc.state || (Array.isArray(doc.sites) ? doc : null);
+    if (!stateHasContent(st)) continue; // пустая ревизия — пропускаем
+    state = normalize(st);
+    const meta = doc.meta || {};
+    remoteStamp = meta.updatedAt || 0;
+    remoteStampMeta = meta;
+    lastPushedHash = null; // чтобы writeNow отправил восстановленную версию обратно
+    notify();
+    scheduleSave();
+    return true;
+  }
+  emitError('Восстановление: в резервных копиях Drive нет версии с данными');
+  return false;
 }
 
 /**
